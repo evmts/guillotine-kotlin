@@ -62,10 +62,14 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
     private val callers = ArrayList<BigInteger>()
     private val values = ArrayList<BigInteger>()
     init {
-        // The top-level frame exists before the first transaction.
-        frames.add(Vm(this, store, fusionEnabled))
+        // The top-level frame exists before the first transaction, and the pages its
+        // first words and first memory kilobyte live on are already faulted in.
+        val top = Vm(this, store, fusionEnabled)
+        top.reserve()
+        frames.add(top)
         callers.add(ZERO)
         values.add(ZERO)
+        java.util.Arrays.fill(slab, 0, 1024, 0L)
     }
     lateinit var tx: Tx
     var price = ZERO

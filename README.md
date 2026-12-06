@@ -12,7 +12,19 @@ NEED_EEST=1 ./scripts/cf_run.sh './scripts/build_cli.sh && ./guillotine-kotlin-e
 
 ## Android library
 
-The library targets Android API 26 and later and compiles against API 35 with Kotlin 2.5.0. Each VM frame has a primitive four-limb stack and reuses its memory slab. Tier 0 decodes bytecode directly. Tier 1 compiles reached regions into primitive arrays and fuses instructions. A transaction journals storage, transient storage, account mutations and logs for frame rollback.
+The library targets Android API 26 and later and compiles against API 35 with Kotlin 2.5.0. It is pure Kotlin: no JNI, no `Unsafe`, no method handles.
+
+```
+bytecode ──► Tier 0  decodes opcodes directly, counts arrivals at each JUMPDEST
+               │ twelfth arrival
+               ▼
+             Schedule  compiles that region into an IntArray of items:
+               │       BEGIN (block gas + stack bounds) · inline handlers · superinstructions
+               ▼
+             Tier 1  one packed-switch, top word in four Long locals, one out-of-line call site
+```
+
+All frames of a transaction share one `LongArray` stack slab and one flat slot store with an undo log. Precompile curve arithmetic runs on fixed-width Montgomery limbs in primitive arrays. A transaction journals storage, transient storage, account mutations and logs for frame rollback.
 
 Run the release DEX audit and Kotlin unit checks inside Cloudflare.
 
@@ -26,6 +38,7 @@ The minimum-API check resolves the engine and its reachable Kotlin library calls
 
 ```sh
 ./scripts/cf_run.sh 'scripts/check_api26.sh && scripts/test.sh --all'
+./scripts/cf_run.sh 'scripts/gradle_release.sh'
 ```
 
 ## Benchmarks and traces
@@ -40,4 +53,11 @@ NEED_BENCH=1 ./scripts/cf_run.sh './scripts/build_cli.sh && ./guillotine-kotlin-
 
 `--trace` writes one pre-execution record per opcode and a final transaction summary. `--trace-profile` times ordinary execution, then collects dispatch, opcode, fusion and trigram counts in a separate replay. Both options accept a file path or `-` for standard output.
 
-On Android 15 x86-64 ART, the final release measured **1.480 ms warm and 1.884 ms cold** for `loop_arithmetic`. Across all 45 workloads its geometric-mean speed relative to native Linux Zig was **0.068× warm and 0.057× cold**. The full timings, DEX register audit, before/after comparisons and allocation counts are in [BENCHMARKS.md](BENCHMARKS.md).
+On Android 15 x86-64 ART with `dex2oat64` AOT, the geometric-mean speed across all 45 workloads is **0.337× warm and 0.269× cold** of native Linux Zig, up from 0.077× and 0.075× for the previous release in the same emulator session. `loop_arithmetic` warm takes 239 µs. Cryptographic precompiles run 14× to 32× faster than the previous `BigInteger` code.
+
+```sh
+CF_ADD=build/baseline NEED_BENCH=1 ./scripts/cf_run.sh \
+  'scripts/android_run.sh scripts/art_ab.sh before=build/baseline after=. -- --rounds 3'
+```
+
+[BENCHMARKS.md](BENCHMARKS.md) has the full before/after table, the fusion comparison, allocation counts, the DEX audit and the verification job ids. [PERF_REVIEW.md](PERF_REVIEW.md) records the audit that found each bottleneck and the evidence behind each fix.

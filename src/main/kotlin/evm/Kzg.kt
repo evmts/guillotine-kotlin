@@ -1,6 +1,5 @@
 package evm
 
-import java.security.MessageDigest
 
 /** EIP-4844 point evaluation. */
 internal object Kzg {
@@ -54,7 +53,7 @@ internal object Kzg {
     }
 
     fun evaluate(input: ByteArray): ByteArray {
-        val digest = MessageDigest.getInstance("SHA-256")
+        val digest = Precompiles.sha256()
         digest.update(input, 96, 48)
         val versioned = digest.digest()
         versioned[0] = 1

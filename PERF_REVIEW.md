@@ -2,7 +2,9 @@
 
 The published 0.068× figure had four causes: a call-bound dispatch loop, a hot-region table that thrashed, per-call O(code size) work, and BigInteger curve arithmetic. Fusion never lost to unfused dispatch; that reading was three-sample noise.
 
-Every number below comes from a Cloudflare Container running the Android 15 (API 35) x86-64 emulator with ART and `dex2oat64 --compiler-filter=speed`. "Before" is commit `57aaddc`. Before and after jars ran in the same emulator session, so the ratio between them does not depend on the host.
+The fixes took the 45-workload geometric mean against native Zig from 0.077× to 0.337× warm and from 0.075× to 0.269× cold on Android 15 ART, measured in one emulator session.
+
+Every number below comes from a Cloudflare Container running the Android 15 (API 35) x86-64 emulator with ART and `dex2oat64 --compiler-filter=speed`. "Before" is commit `57aaddc`. Before and after jars ran in the same emulator session, so the ratio between them does not depend on the host. Absolute times differ by up to 2× between boxes, so each section quotes one job.
 
 ## 1. The measurements were too thin to rank anything
 
@@ -52,7 +54,7 @@ An `ADD` crossed three calls and three switches. Each call forces ART to save ev
 
 ## 4. The hot-region table thrashed, so warm contracts stayed in Tier 0
 
-`Schedule.hot` kept visit counts in a 64-entry direct-mapped table and reset a count on every collision. Two alternating entry points that shared a slot never reached three visits. Warm `--trace-profile` runs after 20 warmups (job in `kt-evidence`, JVM, counters are runtime-independent):
+`Schedule.hot` kept visit counts in a 64-entry direct-mapped table and reset a count on every collision. Two alternating entry points that shared a slot never reached three visits. Warm `--trace-profile` runs after 20 warmups (job `031afa2b63c27c51f50999bb`; the counters do not depend on the runtime):
 
 | Workload (warm) | Opcodes | Still in Tier 0 |
 | --- | ---: | ---: |
@@ -65,7 +67,7 @@ An `ADD` crossed three calls and three switches. Each call forces ART to save ev
 
 The same 64-entry shape backed the JUMPDEST proof memo: snailtracer re-proved 234,413 jump targets per run.
 
-**Fix shipped.** One open-addressed `LongArray` per schedule holds, for every JUMPDEST reached, either an exact visit count or the compiled stream index. Its presence is the proof memo. A region compiles on its third arrival.
+**Fix shipped.** One open-addressed `LongArray` per schedule holds, for every JUMPDEST reached, either an exact visit count or the compiled stream index. Its presence is the proof memo. A region compiles on its twelfth arrival; section 8 gives the measurement behind twelve.
 
 ## 5. Per-call work scaled with code size
 
@@ -95,7 +97,24 @@ Five precompile workloads and `entry_point_v0_7` (two `ecrecover` calls) run 50�
 
 Every field multiply allocates a product and a remainder. Scalar multiplication is plain double-and-add with affine results, `ecrecover` runs two full multiplications instead of one interleaved pass, and subgroup checks multiply by the group order. These six rows alone pull the 45-workload geometric mean down by a factor of 1.9.
 
-**Fix.** Fixed-width Montgomery arithmetic on primitive limbs, Jacobian coordinates, interleaved double-scalar multiplication, endomorphism subgroup checks and one shared Miller loop. Results are in section 9.
+**Fix shipped.** Fixed-width Montgomery arithmetic on primitive limbs, Jacobian coordinates, interleaved double-scalar multiplication, divstep inversion, endomorphism subgroup checks, sparse line multiplication, cyclotomic squaring and one shared Miller loop.
+
+The limb shape was chosen by measurement on ART (API 26 has no `Math.multiplyHigh`). Nine 29-bit limbs with one `Long` accumulator per product column took 74 ns per 256-bit multiply; eight saturated 32-bit limbs took 133 ns; four 64-bit limbs with a split high multiply took 127 ns. BLS12-381 uses fourteen 28-bit limbs for the same reason (151 ns against 211 ns for twelve 32-bit limbs).
+
+Same-device results, job `9192d0efa1300419ab0aadd9`, warm medians:
+
+| Workload | Before µs | After µs | Speedup | After vs Zig |
+| --- | ---: | ---: | ---: | ---: |
+| precompile_ecrecover | 4,595.9 | 251.2 | 18.3× | 0.088× |
+| precompile_p256verify | 4,835.6 | 169.9 | 28.5× | 0.296× |
+| precompile_bn254_pairing | 67,044.0 | 3,514.8 | 19.1× | 0.140× |
+| precompile_kzg | 132,010.6 | 4,432.2 | 29.8× | 0.169× |
+| precompile_bls12_381 | 159.8 | 11.4 | 14.0× | 0.319× |
+| entry_point_v0_7 | 9,514.9 | 642.3 | 14.8× | 0.197× |
+
+Field and curve loops allocate nothing. A precompile call allocates its output array and its result object.
+
+**Conscrypt does not replace this.** JCA `NONEwithECDSA` verified P-256 in 112 µs against 166 µs for the Kotlin path, a 1.5× edge on one precompile. It allocates 30 objects per call, ties a consensus result to the device's provider, and offers no secp256k1, BN254 or BLS12-381. The engine stays pure Kotlin.
 
 ## 7. Correctness and portability defects found in the audit
 
@@ -106,31 +125,59 @@ Every field multiply allocates a product and a remainder. Scalar multiplication 
 | `scripts/` had no Gradle step | The `assembleRelease` row in `BENCHMARKS.md` could not be reproduced from the repository | `scripts/gradle_release.sh` |
 | `baseline-prof.txt` named `dispatchFast` | The rule would match nothing after any dispatch rename | Rewritten for the current methods |
 
-## 8. Result of the interpreter work
+## 8. What ART rewarded and what it punished
 
-Job `kt-ab1`, 45 workloads, three processes per cell, 15 warmups, 7 to 41 samples. Geometric mean of Zig time over Kotlin time:
+`simpleperf record -e cpu-clock` on the AOT-compiled benchmark (`scripts/art_perf.sh`, job `f6dc97857e4298033af21285`) ranked the second round of work.
+
+| Finding | Evidence | Change |
+| --- | --- | --- |
+| Cold `univ2_router` spent 6× more samples in `Schedule.prove` than in the interpreter | 3.47% against 0.54% of process samples | The proof now walks backward until 33 neighbouring decodes agree. No instruction exceeds 33 bytes, so their answer is exact. Cold time fell from 20.4 to 8.0 µs (job `7dc36de7e9ee5f671f7d805b`) |
+| `Vm.ordinary` cost 8.8% of `loop_staticcall` in its own frame | Range `when` compiled to a compare chain; CALL sat at the end | Dense opcode-class table and one packed-switch |
+| Knuth division took about 11% of `snailtracer` | `divRem`, `divide`, `udiv`, `pack`, `normalize` | One-limb divisors and moduli use 128-by-64 `divlu` steps |
+| Wide `MUL`, `DIV` by a constant | `loop_arithmetic` 0.128× of Zig | Inline four-limb multiply by a constant below 2^24, `divSmall`; 326.1 to 194.4 µs (job `eefffbc9650ef7ac5fcbe173`) |
+| A second call site inside the Tier 1 loop | fibonacci 39.1 µs with `Vm.expand` called from six memory handlers, 33.9 µs with one out-of-line call site, five processes each (job `316347160d86a65e1ff1667a`) | Memory expansion stays behind the single call. Calls made after the top word is spilled (wide math, `SLOAD`) stay inline |
+| Compiling on the third arrival cost cold routers more than it saved | `aggregation_router_v6` cold 760.9 µs at three, 584.5 µs at twelve; `universal_router` 189.8 against 138.0 µs; 18 other workloads unchanged (job `97bd87d8b5e168f09538f37d`) | Threshold is twelve |
+| Two-round unrolled Keccak | `loop_keccak_unique` 1.03×, within noise | Kept; it is no slower and reads each lane once per round |
+
+The call-site row is the "ART register pressure" answer. Tier 1 keeps eight loop values and four top-of-stack limbs live. x86-64 ART has six callee-saved registers. A handler that calls out with the top word still live forces spills that the stack-only handlers then pay for.
+
+## 9. Final state
+
+Job `6efed2be943ee9292aebf2a1`: 45 workloads, three processes per cell, before and after in one emulator session, all 90 results equal to Zig's.
 
 ```
-            before    after    speedup
-warm        0.074     0.199    2.68x
-cold        0.073     0.151    2.08x
+geometric mean of Zig time / Kotlin time     before    after    speedup
+warm                                          0.077     0.337    4.37x
+cold                                          0.075     0.269    3.61x
 ```
 
 | Workload (warm) | Before µs | After µs | Speedup | After vs Zig |
 | --- | ---: | ---: | ---: | ---: |
-| snailtracer | 433,384 | 154,102 | 2.81× | 0.246× |
-| burntpix | 375,624 | 100,305 | 3.74× | 0.256× |
-| onchain_lm_v2 | 2,461,819 | 783,177 | 3.14× | 0.235× |
-| fibonacci | 233.6 | 55.6 | 4.20× | 0.297× |
-| factorial | 259.4 | 58.8 | 4.41× | 0.283× |
-| loop_storage | 209.7 | 93.5 | 2.24× | 0.257× |
-| loop_memory | 740.8 | 208.0 | 3.56× | 0.237× |
-| aggregation_router_v6 | 1,389.5 | 431.5 | 3.22× | 0.313× |
-| universal_router | 486.8 | 104.8 | 4.64× | 0.292× |
-| curve_tricrypto2 | 690.9 | 136.1 | 5.08× | 0.209× |
+| snailtracer | 350,819 | 106,200 | 3.3× | 0.310× |
+| burntpix | 320,300 | 71,347 | 4.5× | 0.347× |
+| onchain_lm_v2 | 2,118,316 | 564,552 | 3.8× | 0.259× |
+| fibonacci | 227.9 | 47.0 | 4.8× | 0.317× |
+| loop_arithmetic | 803.8 | 239.0 | 3.4× | 0.228× |
+| loop_storage | 197.5 | 101.1 | 2.0× | 0.239× |
+| aggregation_router_v6 | 1,321.1 | 267.2 | 4.9× | 0.437× |
+| fiat_token | 25.4 | 1.2 | 22× | 0.49× |
+| cold_large_contract | 20.5 | 0.8 | 27× | 0.61× |
 
-`loop_arithmetic` (0.128×) and `curve_3pool` (0.152×) trail because wide `MUL`, `DIV` and `MULMOD` still left the loop through three calls. Section 9 covers the follow-up.
+| Workload (cold) | Before µs | After µs | Speedup | After vs Zig |
+| --- | ---: | ---: | ---: | ---: |
+| univ2_router | 51.3 | 13.2 | 3.9× | 0.12× |
+| deep_call_revert | 256.7 | 51.0 | 5.0× | 2.42× |
+| aggregation_router_v6 | 1,747.0 | 569.8 | 3.1× | 0.47× |
 
-## 9. Final state
+Fused Tier 1 against unfused Tier 1 on the final tree (job `cf51182edacadbd4fba688a7`, 15 workloads, five processes per cell): geometric mean 1.30× warm and 1.13× cold. By minimum, fusion wins 29 of 30 cells and ties `hash_10k` cold.
 
-See `BENCHMARKS.md` for the full before/after table, the precompile results and the verification job ids.
+## 10. What is still slow
+
+| Row | After vs Zig | Next step |
+| --- | ---: | --- |
+| precompile_ecrecover | 0.11× | GLV endomorphism and a wider fixed-base table for secp256k1 |
+| precompile_bn254_pairing, precompile_kzg | 0.12× to 0.17× | Lazy reduction in the Fp2 tower |
+| univ2_router, curve_3pool cold | 0.12× to 0.13× | First-run cost is page faults on fresh arrays and Tier 0 decode; a per-thread scratch pool would remove the faults |
+| loop_memory | 0.20× | `MSTORE` writes 32 bytes one at a time; ART has no unaligned `long` store on `byte[]` at API 26 |
+
+Full tables, allocation counts and every verification job id are in [BENCHMARKS.md](BENCHMARKS.md).

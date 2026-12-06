@@ -639,7 +639,7 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
 
     companion object {
         const val GOLD = -1640531527
-        const val HOT = 3
+        const val HOT = 12
 
         /** Big-endian input as four little-endian limbs, right-zero padded on truncation. */
         fun readWord(data: ByteArray, pos: Int, width: Int, out: LongArray, at: Int) {

@@ -72,7 +72,7 @@ object VmChecks {
                     if (op == 256 + handler) observed++
                 }
             }
-            for (tier in intArrayOf(1, -1)) repeat(4) {
+            for (tier in intArrayOf(1, -1)) repeat(Schedule.HOT + 2) {
                 check(vm.run(program, 1000, tier = tier) && vm.output.contentEquals(expected) && vm.gasLeft == left) {
                     "handler $handler tier $tier"
                 }
@@ -201,7 +201,7 @@ internal fun differentialChecks() {
         val reference = engines[0].first
         reference.slots.clear()
         val expected = reference.run(program, gas, input, Fork.OSAKA, 0)
-        for ((vm, tier) in engines.drop(1)) repeat(if (tier == -1) 4 else 1) {
+        for ((vm, tier) in engines.drop(1)) repeat(if (tier == -1) Schedule.HOT + 2 else 1) {
             vm.slots.clear()
             val ok = vm.run(program, gas, input, Fork.OSAKA, tier)
             check(ok == expected && vm.gasLeft == reference.gasLeft && (vm.error == "revert") == (reference.error == "revert") &&

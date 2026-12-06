@@ -7,6 +7,12 @@ class PrecompileResult(val success: Boolean, val gasLeft: Long, val output: Byte
 
 object Precompiles {
     private val failure = PrecompileResult(false, 0, EMPTY_PRECOMPILE_BYTES)
+    private val digests = object : ThreadLocal<MessageDigest>() {
+        override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+    }
+
+    /** A reset per-thread SHA-256. `digest` leaves it ready for the next message. */
+    internal fun sha256(): MessageDigest = digests.get()!!.also { it.reset() }
     fun active(id: Int, fork: Int): Boolean = when (id) {
         in 1..4 -> true
         in 5..8 -> fork >= Fork.BYZANTIUM
@@ -47,7 +53,7 @@ object Precompiles {
         val out = try {
             when (id) {
                 1 -> Signatures.recover(input)
-                2 -> MessageDigest.getInstance("SHA-256").digest(input)
+                2 -> sha256().digest(input)
                 3 -> PrecompileHashes.ripemd160(input)
                 4 -> input.copyOf()
                 6, 7, 8 -> bn254(id, input)

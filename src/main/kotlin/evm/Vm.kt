@@ -99,6 +99,12 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
         return true
     }
 
+    /** Allocate and touch the first memory kilobyte ahead of the first frame. */
+    internal fun reserve() {
+        if (memory.size < 1024) memory = ByteArray(1024)
+        java.util.Arrays.fill(memory, 0.toByte())
+    }
+
     private fun growMemory(size: Int) {
         val doubled = minOf(memory.size.toLong() * 2, Int.MAX_VALUE - 31L).toInt()
         memory = memory.copyOf(maxOf(size, doubled, 256))
