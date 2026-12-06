@@ -14,7 +14,8 @@ internal fun benchmark(args:Array<String>):Boolean {
     require(opts.keys.all { it in setOf("--workload","--engine","--mode","--warmup","--iterations","--min-samples","--max-samples","--target-ms","--trace","--trace-profile") })
     val work=File(opts.getValue("--workload")).bufferedReader().use { Workload(Json(it).document().obj()) }
     val engine=opts["--engine"] ?: "guillotine-kotlin"
-    val policy=when(engine) { "guillotine-kotlin"->-1; "guillotine-kotlin-tier0"->0; "guillotine-kotlin-tier1"->1; else->error("unknown engine $engine") }
+    val policy=when(engine) { "guillotine-kotlin","guillotine-kotlin-nofusion"->-1; "guillotine-kotlin-tier0"->0; "guillotine-kotlin-tier1"->1; else->error("unknown engine $engine") }
+    val fusion=engine!="guillotine-kotlin-nofusion"
     val mode=opts["--mode"] ?: "warm"
     require(mode=="warm" || mode=="cold")
     val iterations=opts["--iterations"]?.toInt()
@@ -28,14 +29,14 @@ internal fun benchmark(args:Array<String>):Boolean {
     if(trace!=null) {
         val out=if(trace=="-") System.out.bufferedWriter() else File(trace).bufferedWriter()
         try {
-            val writer=StepWriter(out); val w=work.world(0); w.observer=writer
+            val writer=StepWriter(out); val w=work.world(0,fusionEnabled=fusion); w.observer=writer
             val result=sample(w,work.tx)
             out.write(json(mapOf("summary" to true,"engine" to engine,"workload" to work.name,"success" to result.ok,
                 "gas_used" to result.gas,"output_hex" to result.out.hex(),"steps" to writer.steps))); out.write("\n"); out.flush()
         } finally { if(trace!="-") out.close() }
         return true
     }
-    val w=work.world(policy)
+    val w=work.world(policy,fusionEnabled=fusion)
     val start=System.nanoTime()
     val ref=sample(w,work.tx)
     val preflight=System.nanoTime()-start
@@ -47,7 +48,7 @@ internal fun benchmark(args:Array<String>):Boolean {
     }
     val runs=warmup.coerceAtMost((500000000L/preflight.coerceAtLeast(1)).coerceAtLeast(1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
     fun measure():Long {
-        val machine=if(mode=="warm") w else work.world(policy)
+        val machine=if(mode=="warm") w else work.world(policy,fusionEnabled=fusion)
         val t=System.nanoTime(); val r=sample(machine,work.tx); val dt=System.nanoTime()-t
         check(equivalent(r,ref)) { "measurement diverged from preflight" }
         return dt
@@ -55,7 +56,7 @@ internal fun benchmark(args:Array<String>):Boolean {
     if(profile!=null) {
         if(mode=="warm") repeat(runs) { measure() }
         val wall=measure()
-        val counters=Profile(); val observed=work.world(policy,counters)
+        val counters=Profile(); val observed=work.world(policy,counters,fusion)
         if(mode=="warm") repeat(runs+1) { sample(observed,work.tx) }
         counters.pre.fill(0); observed.observer=counters
         val r=sample(observed,work.tx)

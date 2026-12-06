@@ -39,4 +39,6 @@ with tempfile.TemporaryDirectory() as tmp:
         assert p["total_dispatches"]==13 and p["call_count"]==1
         assert ["PUSH_ADD",1] in p["top_fusions"] and ["PUSH1,PUSH1,ADD",1] in p["top_trigrams"]
         assert not any("CALL,PUSH1" in tri for tri,_ in p["top_trigrams"])
+    nofusion=json.loads(run("--engine","guillotine-kotlin-nofusion","--mode","warm","--warmup","5","--trace-profile","-"))
+    assert nofusion["total_evm_ops"]==nofusion["total_dispatches"]==14 and nofusion["top_fusions"]==[]
     print("Canonical step trace and cold/warm profile checks passed")

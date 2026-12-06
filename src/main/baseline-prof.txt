@@ -1,0 +1,7 @@
+HSPLevm/Vm;->dispatchFast(Levm/Schedule;)Z
+HSPLevm/Vm;->ordinary(IIII)Z
+HSPLevm/U256;->binary(I[JII)V
+HSPLevm/U256;->ternary(I[JIII)V
+HSPLevm/Keccak;->hash([BII[JI)V
+HSPLevm/Keccak;->permute()V
+HSPLevm/SlotStore;->slot(IJJJJ)I

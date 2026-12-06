@@ -9,6 +9,13 @@ internal data class Account(val id: Int, val address: BigInteger, var balance: B
     var nonce: BigInteger = ZERO, var code: ByteArray = NO_BYTES, var exists: Boolean = false,
     var warm: Boolean = false, var touched: Boolean = false, var destroyed: Boolean = false, var created: Boolean = false,
     val addressBytes: ByteArray = address.fixed(20)) {
+    private var schedule: Schedule? = null
+    fun schedule(fork: Int, fusionEnabled: Boolean): Schedule {
+        val prior = schedule
+        if (prior != null && prior.fork == fork && prior.fusionEnabled == fusionEnabled && prior.bytes.contentEquals(code)) return prior
+        return Schedule(code.copyOf(), fork, fusionEnabled).also { schedule = it }
+    }
+
     fun empty() = balance.signum() == 0 && nonce.signum() == 0 && code.isEmpty()
     fun delegation() = code.size == 23 && code[0] == 0xef.toByte() && code[1].toInt() == 1 && code[2].toInt() == 0
 }
@@ -23,7 +30,7 @@ data class Authorization(val chain:BigInteger,val target:BigInteger,val nonce:Bi
 data class Outcome(val ok: Boolean, val gas: Long, val out: ByteArray = NO_BYTES, val reason: String? = null, val refund:Long=0)
 internal data class Checkpoint(val accounts: Int, val slots: Int, val logs: Int)
 
-internal open class World(val forkId: Int, val block: Block, val policy: Int): VmHost() {
+internal open class World(val forkId: Int, val block: Block, val policy: Int, val fusionEnabled: Boolean = true): VmHost() {
     val accounts = ArrayList<Account>()
     private val ids = HashMap<BigInteger, Int>()
     private val addresses = IntArray(256)
@@ -36,7 +43,9 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
     // A held frame's child result is delivered into a primitive stack slot. Each
     // nesting depth reuses its continuation and VM between sibling calls.
     private class Continuation {
-        lateinit var checkpoint: Checkpoint
+        var accountMark = 0
+        var slotMark = 0
+        var logMark = 0
         var deployment: Account? = null
         var resultIndex = 0
         var resultAddress: BigInteger? = null
@@ -75,7 +84,8 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
         if (!a.touched) { save(a); a.touched = true; a.exists = true }
     }
     fun warm(a: Account): Boolean {
-        if (a.warm) return true
+        if (a.warm || (forkId >= Fork.BERLIN && a.address.bitLength() <= 9 &&
+                    Precompiles.active(a.address.toInt(), forkId))) return true
         save(a); a.warm = true; return false
     }
     fun adjust(a:Account, amount: BigInteger) {
@@ -83,10 +93,21 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
         if (amount.signum() != 0) { save(a); a.balance += amount }
     }
     fun checkpoint() = Checkpoint(journal.size,store.mark(),logs.size)
-    fun revert(cp:Checkpoint) {
-        journal.revert(cp.accounts, accounts)
-        logs.revert(cp.logs)
-        store.revert(cp.slots)
+    fun revert(cp:Checkpoint) = revertTo(cp.accounts, cp.slots, cp.logs)
+
+    private fun revertTo(accountMark: Int, slotMark: Int, logMark: Int) {
+        journal.revert(accountMark, accounts)
+        logs.revert(logMark)
+        store.revert(slotMark)
+    }
+
+    private fun beginFrame(depth: Int): Continuation {
+        while (continuations.size < depth) continuations.add(Continuation())
+        val frame = continuations[depth - 1]
+        frame.accountMark = journal.size
+        frame.slotMark = store.mark()
+        frame.logMark = logs.size
+        return frame
     }
     fun finish() {
         for (a in accounts) if (a.destroyed || (a.touched && a.empty() && forkId >= Fork.SPURIOUS)) {
@@ -122,12 +143,11 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
     fun logsHash() = logs.hash()
     private fun prepareFrame(depth: Int, account: Account, caller: BigInteger, value: BigInteger,
                              stat: Boolean, code: ByteArray, input: ByteArray, gas: Long,
-                             checkpoint: Checkpoint, deployment: Account?) {
+                             deployment: Account?, schedule: Schedule? = null) {
         while (frames.size < depth) {
-            frames.add(Vm(this, store))
+            frames.add(Vm(this, store, fusionEnabled))
             callers.add(ZERO)
             values.add(ZERO)
-            continuations.add(Continuation())
         }
         val i = depth - 1
         val vm = frames[i]
@@ -136,9 +156,8 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
         vm.isStatic = stat
         callers[i] = caller
         values[i] = value
-        continuations[i].checkpoint = checkpoint
         continuations[i].deployment = deployment
-        vm.prepare(code, gas, input, forkId, policy, observer)
+        vm.prepare(code, gas, input, forkId, policy, observer, schedule)
     }
 
     // Host CALL/CREATE handlers stage work and return. Nested EVM frames never
@@ -147,31 +166,43 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
         var index = startDepth - 1
         while (true) {
             val vm = frames[index]
-            val ok = vm.advance()
+            var ok = vm.advance()
             if (vm.suspended) {
                 index++
                 continue
             }
             val child = continuations[index]
-            var result = Outcome(ok, vm.gasLeft, vm.output, vm.error, vm.refund)
-            child.deployment?.let { result = deposit(it, result) }
-            if (!result.ok) revert(child.checkpoint)
-            if (index == startDepth - 1) return result
+            var gas = vm.gasLeft
+            var out = vm.output
+            var reason = vm.error
+            var refund = vm.refund
+            val deployment = child.deployment
+            if (deployment != null) {
+                val deposited = deposit(deployment,Outcome(ok,gas,out,reason,refund))
+                ok = deposited.ok
+                gas = deposited.gas
+                out = deposited.out
+                reason = deposited.reason
+                refund = deposited.refund
+            }
+            if (!ok) revertTo(child.accountMark,child.slotMark,child.logMark)
+            if (index == startDepth - 1) return Outcome(ok,gas,out,reason,refund)
             index--
-            deliver(frames[index], continuations[index], result)
+            deliver(frames[index],continuations[index],ok,gas,out,refund)
         }
     }
 
-    private fun deliver(vm: Vm, continuation: Continuation, result: Outcome) {
-        vm.gasLeft += result.gas
-        if (result.ok) vm.refund += result.refund
+    private fun deliver(vm: Vm, continuation: Continuation, ok: Boolean, gas: Long,
+                        out: ByteArray, refund: Long) {
+        vm.gasLeft += gas
+        if (ok) vm.refund += refund
         val address = continuation.resultAddress
-        vm.returnData = if (address == null || !result.ok) result.out else NO_BYTES
+        vm.returnData = if (address == null || !ok) out else NO_BYTES
         if (address == null) {
-            val count = minOf(continuation.copyLimit, result.out.size)
-            if (count != 0) System.arraycopy(result.out, 0, vm.memory, continuation.copyTo, count)
+            val count = minOf(continuation.copyLimit, out.size)
+            if (count != 0) System.arraycopy(out, 0, vm.memory, continuation.copyTo, count)
         }
-        vm.stack.putNum(continuation.resultIndex, if (result.ok) address ?: ONE else ZERO)
+        vm.stack.putNum(continuation.resultIndex, if (ok) address ?: ONE else ZERO)
         vm.suspended = false
     }
 
@@ -181,20 +212,20 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
 
     private fun prepareMessage(depth: Int, a: Account, target: Account, caller: BigInteger, value: BigInteger,
                                gas: Long, input: ByteArray, op: Int, stat: Boolean): Outcome? {
-        val cp = checkpoint()
+        val mark = beginFrame(depth)
         if (op == 0xf1) {
             if (forkId < Fork.SPURIOUS || a.exists || value.signum() != 0) touch(a)
             if (value.signum() != 0) { adjust(account(caller),-value); adjust(a,value) }
         } else if (op == 0xfa && a.exists) touch(a)
         val pre = if (target.address.bitLength() <= 9) precompile(target.address.toInt(),input,gas) else null
         if (pre != null) {
-            if (!pre.success) revert(cp)
+            if (!pre.success) revertTo(mark.accountMark,mark.slotMark,mark.logMark)
             return Outcome(pre.success, pre.gasLeft, pre.output)
         }
         val resolved = if (forkId >= Fork.PRAGUE && target.delegation())
             account(BigInteger(1, target.code.copyOfRange(3, 23))) else target
         if (resolved.code.isEmpty()) return Outcome(true, gas)
-        prepareFrame(depth, a, caller, value, stat, resolved.code, input, gas, cp, null)
+        prepareFrame(depth, a, caller, value, stat, resolved.code, input, gas, null, resolved.schedule(forkId, fusionEnabled))
         return null
     }
     fun deployment(sender:Account, nonce:BigInteger, salt:ByteArray?, init:ByteArray): Account {
@@ -210,11 +241,11 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
         if (dest.nonce.signum() != 0 || dest.code.isNotEmpty() || (0 until store.size).any { i ->
                 store.account(i)==dest.id && (0..3).any { store.current(i,it)!=0L }
             }) return Outcome(false,0)
-        val cp=checkpoint()
+        beginFrame(depth)
         touch(dest); save(dest); dest.created=true; dest.nonce=if (forkId>=Fork.SPURIOUS) ONE else ZERO
         adjust(sender,-value); adjust(dest,value)
         if (init.isEmpty()) return Outcome(true, gas)
-        prepareFrame(depth, dest, sender.address, value, false, init, NO_BYTES, gas, cp, dest)
+        prepareFrame(depth, dest, sender.address, value, false, init, NO_BYTES, gas, dest)
         return null
     }
 
@@ -328,10 +359,11 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
         if (!vm.expand(off,n) || !vm.expand(dst,len)) return false
         if (paid && !vm.charge(9000)) return false
         if (op==0xf1 && (if(forkId<Fork.SPURIOUS) !target.exists else paid && target.empty()) && !vm.charge(25000)) return false
-        val requested=s.num(top)
-        if(forkId<Fork.TANGERINE && requested>BigInteger.valueOf(vm.gasLeft)) return false
-        val cap=if(forkId>=Fork.TANGERINE) vm.gasLeft-vm.gasLeft/64 else vm.gasLeft
-        val sent=requested.min(BigInteger.valueOf(cap)).toLong()
+        val requested = s[top]
+        val wideGas = requested < 0 || (s[top+1] or s[top+2] or s[top+3]) != 0L
+        if (forkId < Fork.TANGERINE && (wideGas || requested > vm.gasLeft)) return false
+        val cap = if (forkId >= Fork.TANGERINE) vm.gasLeft - vm.gasLeft/64 else vm.gasLeft
+        val sent = if (wideGas) cap else minOf(requested, cap)
         vm.gasLeft-=sent
         val childGas=sent+if(paid) 2300 else 0
         val continuation = continuations[vm.depth - 1]
@@ -344,7 +376,7 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
             prepareMessage(vm.depth + 1, if (op == 0xf2 || op == 0xf4) a else target, target,
                 if (op == 0xf4) callers[vm.depth - 1] else a.address, value, childGas, input, op, vm.isStatic || op == 0xfa)
         }
-        if (immediate == null) vm.suspended = true else deliver(vm, continuation, immediate)
+        if (immediate == null) vm.suspended = true else deliver(vm, continuation, immediate.ok, immediate.gas, immediate.out, immediate.refund)
         return true
     }
     private fun createOp(vm:Vm,a:Account,op:Int,s:LongArray,top:Int):Boolean {
@@ -364,7 +396,7 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int): V
         continuation.resultIndex = pos
         continuation.resultAddress = dest.address
         val immediate = prepareCreate(vm.depth + 1, a, dest, value, gas, init)
-        if (immediate == null) vm.suspended = true else deliver(vm, continuation, immediate)
+        if (immediate == null) vm.suspended = true else deliver(vm, continuation, immediate.ok, immediate.gas, immediate.out, immediate.refund)
         return true
     }
 }

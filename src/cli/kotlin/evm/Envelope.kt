@@ -68,7 +68,7 @@ private val recovery = object : ThreadLocal<RecoveryCache>() {
 
 internal fun validateTxBytes(raw: ByteArray, fork: Int, chain: BigInteger): DecodedTx {
     // An omitted serialized transaction is permitted in old fixtures. The caller supplies its transaction fields.
-    if (raw.isEmpty()) return DecodedTx(null, null, 0)
+    if (raw.isEmpty()) return DecodedTx(null, null, -1)
     val marker = raw[0].toInt() and 255
     val typed = marker < 128
     val type = if (typed) marker else 0

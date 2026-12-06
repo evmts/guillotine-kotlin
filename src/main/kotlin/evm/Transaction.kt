@@ -52,9 +52,6 @@ internal fun World.transact(t:Tx):Outcome {
     save(sender); sender.nonce+=ONE
     if(f>=Fork.BERLIN) {
         warm(sender)
-        val maxPre=if(f>=Fork.PRAGUE) 17 else if(f>=Fork.CANCUN) 10 else 9
-        for(i in 1..maxPre) warm(account(BigInteger.valueOf(i.toLong())))
-        if(f>=Fork.OSAKA) warm(account(BigInteger.valueOf(256)))
         if(f>=Fork.SHANGHAI) warm(account(block.coinbase))
         for((addr,keys) in t.access) { val a=account(addr); warm(a); for(k in keys) accessSlot(a,k) }
     }

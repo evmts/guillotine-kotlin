@@ -7,8 +7,6 @@ import java.util.Arrays
 /** Ethereum Keccak-256 (domain byte 0x01), with reusable state per worker. */
 class Keccak {
     private val state = LongArray(25)
-    private val scratch = LongArray(25)
-    private val parity = LongArray(5)
 
     /** Writes the digest as a big-endian integer in four least-significant-first limbs. */
     fun hash(input: ByteArray, offset: Int, size: Int, out: LongArray, at: Int) {
@@ -56,51 +54,167 @@ class Keccak {
         permute()
     }
 
-    private fun readLE(b: ByteArray, p: Int): Long {
-        var value = 0L
-        for (i in 0..7) value = value or ((b[p + i].toLong() and 255L) shl (8 * i))
-        return value
-    }
+    private fun readLE(b: ByteArray, p: Int): Long =
+        (b[p].toLong() and 255L) or ((b[p + 1].toLong() and 255L) shl 8) or
+        ((b[p + 2].toLong() and 255L) shl 16) or ((b[p + 3].toLong() and 255L) shl 24) or
+        ((b[p + 4].toLong() and 255L) shl 32) or ((b[p + 5].toLong() and 255L) shl 40) or
+        ((b[p + 6].toLong() and 255L) shl 48) or (b[p + 7].toLong() shl 56)
 
+    // Lane names encode (column, row). Keep them local through all 24 rounds.
     private fun permute() {
-        for (i in 0..4) {
-            parity[i] = state[i] xor state[5 + i] xor state[10 + i] xor state[15 + i] xor state[20 + i]
-        }
-        var i = 0
-        while (i < 24) {
-            round(state, scratch, RC[i])
-            round(scratch, state, RC[i + 1])
-            i += 2
-        }
-    }
+        var a00 = state[0]
+        var a10 = state[1]
+        var a20 = state[2]
+        var a30 = state[3]
+        var a40 = state[4]
+        var a01 = state[5]
+        var a11 = state[6]
+        var a21 = state[7]
+        var a31 = state[8]
+        var a41 = state[9]
+        var a02 = state[10]
+        var a12 = state[11]
+        var a22 = state[12]
+        var a32 = state[13]
+        var a42 = state[14]
+        var a03 = state[15]
+        var a13 = state[16]
+        var a23 = state[17]
+        var a33 = state[18]
+        var a43 = state[19]
+        var a04 = state[20]
+        var a14 = state[21]
+        var a24 = state[22]
+        var a34 = state[23]
+        var a44 = state[24]
+        for (rc in RC) {
+            // Theta.
+            val c0 = a00 xor a01 xor a02 xor a03 xor a04
+            val c1 = a10 xor a11 xor a12 xor a13 xor a14
+            val c2 = a20 xor a21 xor a22 xor a23 xor a24
+            val c3 = a30 xor a31 xor a32 xor a33 xor a34
+            val c4 = a40 xor a41 xor a42 xor a43 xor a44
+            val d0 = c4 xor rotateLeft(c1, 1)
+            a00 = a00 xor d0
+            a01 = a01 xor d0
+            a02 = a02 xor d0
+            a03 = a03 xor d0
+            a04 = a04 xor d0
+            val d1 = c0 xor rotateLeft(c2, 1)
+            a10 = a10 xor d1
+            a11 = a11 xor d1
+            a12 = a12 xor d1
+            a13 = a13 xor d1
+            a14 = a14 xor d1
+            val d2 = c1 xor rotateLeft(c3, 1)
+            a20 = a20 xor d2
+            a21 = a21 xor d2
+            a22 = a22 xor d2
+            a23 = a23 xor d2
+            a24 = a24 xor d2
+            val d3 = c2 xor rotateLeft(c4, 1)
+            a30 = a30 xor d3
+            a31 = a31 xor d3
+            a32 = a32 xor d3
+            a33 = a33 xor d3
+            a34 = a34 xor d3
+            val d4 = c3 xor rotateLeft(c0, 1)
+            a40 = a40 xor d4
+            a41 = a41 xor d4
+            a42 = a42 xor d4
+            a43 = a43 xor d4
+            a44 = a44 xor d4
 
-    private fun round(a: LongArray, b: LongArray, rc: Long) {
-        val d0 = parity[4] xor rotateLeft(parity[1], 1)
-        val d1 = parity[0] xor rotateLeft(parity[2], 1)
-        val d2 = parity[1] xor rotateLeft(parity[3], 1)
-        val d3 = parity[2] xor rotateLeft(parity[4], 1)
-        val d4 = parity[3] xor rotateLeft(parity[0], 1)
-        Arrays.fill(parity, 0L)
-        row(b, 0, a[0] xor d0, rotateLeft(a[6] xor d1, 44), rotateLeft(a[12] xor d2, 43),
-            rotateLeft(a[18] xor d3, 21), rotateLeft(a[24] xor d4, 14), rc)
-        row(b, 5, rotateLeft(a[3] xor d3, 28), rotateLeft(a[9] xor d4, 20), rotateLeft(a[10] xor d0, 3),
-            rotateLeft(a[16] xor d1, 45), rotateLeft(a[22] xor d2, 61), 0)
-        row(b, 10, rotateLeft(a[1] xor d1, 1), rotateLeft(a[7] xor d2, 6), rotateLeft(a[13] xor d3, 25),
-            rotateLeft(a[19] xor d4, 8), rotateLeft(a[20] xor d0, 18), 0)
-        row(b, 15, rotateLeft(a[4] xor d4, 27), rotateLeft(a[5] xor d0, 36), rotateLeft(a[11] xor d1, 10),
-            rotateLeft(a[17] xor d2, 15), rotateLeft(a[23] xor d3, 56), 0)
-        row(b, 20, rotateLeft(a[2] xor d2, 62), rotateLeft(a[8] xor d3, 55), rotateLeft(a[14] xor d4, 39),
-            rotateLeft(a[15] xor d0, 41), rotateLeft(a[21] xor d1, 2), 0)
-    }
+            // Rho + pi form a 24-lane cycle. Move backwards to preserve each source.
+            val first = a10
+            a10 = rotateLeft(a11, 44)
+            a11 = rotateLeft(a41, 20)
+            a41 = rotateLeft(a24, 61)
+            a24 = rotateLeft(a42, 39)
+            a42 = rotateLeft(a04, 18)
+            a04 = rotateLeft(a20, 62)
+            a20 = rotateLeft(a22, 43)
+            a22 = rotateLeft(a32, 25)
+            a32 = rotateLeft(a43, 8)
+            a43 = rotateLeft(a34, 56)
+            a34 = rotateLeft(a03, 41)
+            a03 = rotateLeft(a40, 27)
+            a40 = rotateLeft(a44, 14)
+            a44 = rotateLeft(a14, 2)
+            a14 = rotateLeft(a31, 55)
+            a31 = rotateLeft(a13, 45)
+            a13 = rotateLeft(a01, 36)
+            a01 = rotateLeft(a30, 28)
+            a30 = rotateLeft(a33, 21)
+            a33 = rotateLeft(a23, 15)
+            a23 = rotateLeft(a12, 10)
+            a12 = rotateLeft(a21, 6)
+            a21 = rotateLeft(a02, 3)
+            a02 = rotateLeft(first, 1)
 
-    // Chi and iota form one row. Carry its column parities forward into the next round.
-    private fun row(out: LongArray, at: Int, a: Long, b: Long, c: Long, d: Long, e: Long, rc: Long) {
-        out[at] = a xor (b.inv() and c) xor rc
-        out[at + 1] = b xor (c.inv() and d)
-        out[at + 2] = c xor (d.inv() and e)
-        out[at + 3] = d xor (e.inv() and a)
-        out[at + 4] = e xor (a.inv() and b)
-        for (i in 0..4) parity[i] = parity[i] xor out[at + i]
+            // Chi mutates a row in place, retaining its first two lanes for wraparound.
+            val first0 = a00
+            val second0 = a10
+            a00 = a00 xor (second0.inv() and a20)
+            a10 = a10 xor (a20.inv() and a30)
+            a20 = a20 xor (a30.inv() and a40)
+            a30 = a30 xor (a40.inv() and first0)
+            a40 = a40 xor (first0.inv() and second0)
+            val first1 = a01
+            val second1 = a11
+            a01 = a01 xor (second1.inv() and a21)
+            a11 = a11 xor (a21.inv() and a31)
+            a21 = a21 xor (a31.inv() and a41)
+            a31 = a31 xor (a41.inv() and first1)
+            a41 = a41 xor (first1.inv() and second1)
+            val first2 = a02
+            val second2 = a12
+            a02 = a02 xor (second2.inv() and a22)
+            a12 = a12 xor (a22.inv() and a32)
+            a22 = a22 xor (a32.inv() and a42)
+            a32 = a32 xor (a42.inv() and first2)
+            a42 = a42 xor (first2.inv() and second2)
+            val first3 = a03
+            val second3 = a13
+            a03 = a03 xor (second3.inv() and a23)
+            a13 = a13 xor (a23.inv() and a33)
+            a23 = a23 xor (a33.inv() and a43)
+            a33 = a33 xor (a43.inv() and first3)
+            a43 = a43 xor (first3.inv() and second3)
+            val first4 = a04
+            val second4 = a14
+            a04 = a04 xor (second4.inv() and a24)
+            a14 = a14 xor (a24.inv() and a34)
+            a24 = a24 xor (a34.inv() and a44)
+            a34 = a34 xor (a44.inv() and first4)
+            a44 = a44 xor (first4.inv() and second4)
+            a00 = a00 xor rc
+        }
+        state[0] = a00
+        state[1] = a10
+        state[2] = a20
+        state[3] = a30
+        state[4] = a40
+        state[5] = a01
+        state[6] = a11
+        state[7] = a21
+        state[8] = a31
+        state[9] = a41
+        state[10] = a02
+        state[11] = a12
+        state[12] = a22
+        state[13] = a32
+        state[14] = a42
+        state[15] = a03
+        state[16] = a13
+        state[17] = a23
+        state[18] = a33
+        state[19] = a43
+        state[20] = a04
+        state[21] = a14
+        state[22] = a24
+        state[23] = a34
+        state[24] = a44
     }
 
     private companion object {

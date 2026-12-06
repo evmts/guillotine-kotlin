@@ -14,15 +14,21 @@ open class VmTrace {
 }
 
 /** A reusable, thread-confined EVM frame. Sibling and child frames may share the SlotStore. */
-class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
+class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fusionEnabled: Boolean = true) {
     companion object {
         val EMPTY = ByteArray(0)
         fun fusionName(op: Int): String? = when (op) {
             257 -> "PUSH_ADD"
+            258 -> "PUSH_MUL"
             259 -> "PUSH_SUB"
             278 -> "PUSH_AND"
             279 -> "PUSH_OR"
             280 -> "PUSH_XOR"
+            283 -> "PUSH_SHL"
+            284 -> "PUSH_SHR"
+            285 -> "PUSH_SAR"
+            337 -> "PUSH_MLOAD"
+            338 -> "PUSH_MSTORE"
             342 -> "PUSH_JUMP"
             343 -> "PUSH_JUMPI"
             Schedule.SWAP_POP -> "SWAP1_POP"
@@ -30,6 +36,10 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
             Schedule.DUP_SWAP_MUL -> "DUP1_SWAP2_MUL"
             Schedule.DUP_ADD_MLOAD -> "DUP_ADD_MLOAD"
             Schedule.MLOAD_PUSH_SAR -> "MLOAD_PUSH_SAR"
+            Schedule.PUSH_SWAP_DIV -> "PUSH_SWAP1_DIV"
+            Schedule.ISZERO_PUSH_JUMPI -> "ISZERO_PUSH_JUMPI"
+            Schedule.DUP_CMP_JUMPI -> "DUP_DUP_CMP_PUSH_JUMPI"
+            in Schedule.POP_RUN + 2..Schedule.POP_RUN + 32 -> "POP_RUN_${op - Schedule.POP_RUN}"
             else -> null
         }
     }
@@ -102,7 +112,7 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
     private fun returnBytes(offset: Int, length: Int): ByteArray =
         if (length == 0) EMPTY else memory.copyOfRange(offset, offset + length)
 
-    private fun start(bytes: ByteArray, gas: Long, data: ByteArray, revision: Int, policy: Int): Schedule {
+    private fun start(bytes: ByteArray, gas: Long, data: ByteArray, revision: Int, policy: Int, shared: Schedule?) {
         require(gas >= 0 && revision in Fork.FRONTIER..Fork.OSAKA && policy in -1..1)
         java.util.Arrays.fill(memory, 0, memSize, 0.toByte())
         memSize = 0
@@ -115,21 +125,20 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
         fork = revision
         tier = policy
         val prior = cache
-        val schedule = if (prior != null && prior.fork == revision && prior.bytes.contentEquals(bytes)) prior else {
-            Schedule(bytes.copyOf(), revision).also { cache = it }
-        }
+        val schedule = shared ?: if (prior != null && prior.fork == revision && prior.fusionEnabled == fusionEnabled &&
+            prior.bytes.contentEquals(bytes)) prior else Schedule(bytes.copyOf(), revision, fusionEnabled)
+        cache = schedule
         code = schedule.bytes
-        return schedule
     }
 
-    internal fun prepare(code: ByteArray, gas: Long, input: ByteArray, fork: Int, tier: Int, observer: VmTrace?) {
+    internal fun prepare(code: ByteArray, gas: Long, input: ByteArray, fork: Int, tier: Int, observer: VmTrace?,
+                         shared: Schedule? = null) {
         trace = observer
-        start(code, gas, input, fork, tier)
+        start(code, gas, input, fork, tier, shared)
         slotMark = slots.mark()
         resumePc = 0
         resumeTop = -4
         suspended = false
-        observer?.enter(this)
     }
 
     fun run(code: ByteArray, gas: Long, input: ByteArray = EMPTY, fork: Int = Fork.OSAKA, tier: Int = -1): Boolean {
@@ -166,7 +175,8 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
         return false
     }
 
-    private fun storeTop(top: Int, t0: Long, t1: Long, t2: Long, t3: Long) {
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun storeTop(top: Int, t0: Long, t1: Long, t2: Long, t3: Long) {
         if (top >= 0) {
             stack[top] = t0
             stack[top + 1] = t1
@@ -179,10 +189,11 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
     private inline fun execute(schedule: Schedule, observing: Boolean, observer: VmTrace?): Boolean {
         var pc = resumePc
         var top = resumeTop
-        var t0 = if (top >= 0) stack[top] else 0L
-        var t1 = if (top >= 0) stack[top + 1] else 0L
-        var t2 = if (top >= 0) stack[top + 2] else 0L
-        var t3 = if (top >= 0) stack[top + 3] else 0L
+        var t0 = 0L
+        var t1 = 0L
+        var t2 = 0L
+        var t3 = 0L
+        if (top >= 0) { t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3] }
         var entry = true
         var active = false
         var tracedComponents = 0
@@ -193,80 +204,71 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
                 active = if (observing) selectObserved(schedule, pc, observer!!, active) else selectFast(schedule, pc)
                 entry = false
             }
-            val op = if (active) schedule.ops[pc] - 1 else code[pc].toInt() and 255
+            val item = if (active) schedule.ops[pc] else 0
+            val op = if (active) (item and 511) - 1 else code[pc].toInt() and 255
             val meta = tables[op]
             val cost = if (meta >= 0) meta ushr 10 else 0
-            val second = if (active) schedule.fusion[pc] else 0
+            val second = item ushr 9
             val fused = when {
                 second == 0 || (observing && tracedComponents != 0) -> false
-                second < 256 -> top < 4092 && (top >= 0 || second == 0x56) && gasLeft >= cost + (tables[second] ushr 10)
-                else -> canFuse(second, op, top)
+                second < 256 -> top < 4092 && (top >= 0 || second == 0x56 || second == 0x51) && gasLeft >= cost + (tables[second] ushr 10)
+                else -> canFuse(second, op, pc, top)
             }
             if (observing) {
                 storeTop(top, t0, t1, t2, t3)
                 if (tracedComponents == 0) {
                     val id = if (!fused) op else if (second < 256) 256 + second else second
                     observer!!.dispatch(this, pc, id, if (active) 1 else 0)
-                    if (fused) tracedComponents = if (second < 256 || second == Schedule.SWAP_POP) 1 else 2
+                    if (fused) tracedComponents = when {
+                        second >= Schedule.POP_RUN -> second - Schedule.POP_RUN - 1
+                        second == Schedule.DUP_CMP_JUMPI -> 4
+                        second < 256 || second == Schedule.SWAP_POP -> 1
+                        else -> 2
+                    }
                 } else tracedComponents--
                 observer!!.step(this, pc, op, cost, stack, (top + 4) ushr 2, if (active) 1 else 0)
             }
-            if (meta < 0) return fail("invalid opcode")
-            val consumed = (meta ushr 5) and 31
-            val newTop = top + 4 * ((meta and 31) - consumed)
-            if (top + 4 < 4 * consumed) return fail("stack underflow")
-            if (newTop >= 4096) return fail("stack overflow")
-            if (!charge(cost.toLong())) return fail("out of gas")
+            var newTop = checkOpcode(meta, top)
+            if (newTop == Int.MIN_VALUE) return false
             val origin = pc++
+            var readFrom = -1
+            var words = stack
             if (!observing && fused) {
                 storeTop(top, t0, t1, t2, t3)
-                if (second < 256) {
-                    pc = fusedPush(schedule, op, second, origin, top)
-                    if (pc < 0) return fail("invalid jump")
-                    if (second == 0x57) top -= 4
-                } else {
-                    if (!extraFusion(second, op, origin, top)) return false
-                    if (second == Schedule.SWAP_POP) top -= 4
-                    pc = origin + when (second) {
-                        Schedule.SWAP_POP -> 2
-                        Schedule.MLOAD_PUSH_SAR -> 4
-                        else -> 3
-                    }
-                }
-                if (top >= 0) { t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3] }
-                entry = pc < code.size && (!schedule.compiled(pc) || code[pc].toInt() == 0x5b)
-                continue
-            }
-            when (handlers[op]) {
+                val result = executeFusion(schedule, second, op, origin, top)
+                if (result < 0) return false
+                newTop = result.toInt() - 4
+                pc = (result ushr 32).toInt()
+                readFrom = newTop
+            } else when (handlers[op]) {
                 1 -> return true
                 2 -> {
                     storeTop(top, t0, t1, t2, t3)
                     val width = op - 0x5f
                     if (width == 0) { t0 = 0; t1 = 0; t2 = 0; t3 = 0 }
                     else if (active) {
-                        val i = schedule.immediateAt(origin)
-                        val imm = schedule.immediates
-                        t0 = imm[i]; t1 = imm[i + 1]; t2 = imm[i + 2]; t3 = imm[i + 3]
+                        readFrom = schedule.immediateAt(origin)
+                        words = schedule.immediates
                     } else if (width <= 8 && width <= code.size - pc) {
                         t0 = 0
                         for (i in pc until pc + width) t0 = (t0 shl 8) or (code[i].toLong() and 255)
                         t1 = 0; t2 = 0; t3 = 0
                     } else {
                         Schedule.readWord(code, pc, width, stack, newTop)
-                        t0 = stack[newTop]; t1 = stack[newTop + 1]; t2 = stack[newTop + 2]; t3 = stack[newTop + 3]
+                        readFrom = newTop
                     }
                     pc += width
                 }
                 3 -> {
                     storeTop(top, t0, t1, t2, t3)
-                    val i = top - (op - 0x80) * 4
-                    t0 = stack[i]; t1 = stack[i + 1]; t2 = stack[i + 2]; t3 = stack[i + 3]
+                    readFrom = top - (op - 0x80) * 4
                 }
                 4 -> {
                     val i = top - (op - 0x8f) * 4
-                    val a = t0; val b = t1; val c = t2; val d = t3
-                    t0 = stack[i]; t1 = stack[i + 1]; t2 = stack[i + 2]; t3 = stack[i + 3]
-                    storeTop(i, a, b, c, d)
+                    var old = stack[i]; stack[i] = t0; t0 = old
+                    old = stack[i + 1]; stack[i + 1] = t1; t1 = old
+                    old = stack[i + 2]; stack[i + 2] = t2; t2 = old
+                    old = stack[i + 3]; stack[i + 3] = t3; t3 = old
                 }
                 5 -> { t0 = if (t0 or t1 or t2 or t3 == 0L) 1 else 0; t1 = 0; t2 = 0; t3 = 0 }
                 6 -> { t0 = t0.inv(); t1 = t1.inv(); t2 = t2.inv(); t3 = t3.inv() }
@@ -276,7 +278,7 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
                         if (t1 or t2 or t3 != 0L || !jump(schedule, t0, observing, observer)) return fail("invalid jump")
                         pc = t0.toInt()
                     }
-                    if (newTop >= 0) { t0 = stack[newTop]; t1 = stack[newTop + 1]; t2 = stack[newTop + 2]; t3 = stack[newTop + 3] }
+                    readFrom = newTop
                     entry = true
                 }
                 8 -> {}
@@ -291,8 +293,12 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
                             return true
                         }
                     }
-                    if (newTop >= 0) { t0 = stack[newTop]; t1 = stack[newTop + 1]; t2 = stack[newTop + 2]; t3 = stack[newTop + 3] }
+                    readFrom = newTop
                 }
+            }
+            if (readFrom >= 0) {
+                t0 = words[readFrom]; t1 = words[readFrom + 1]
+                t2 = words[readFrom + 2]; t3 = words[readFrom + 3]
             }
             top = newTop
             if (pc < code.size && (code[pc].toInt() == 0x5b || (active && !schedule.compiled(pc)))) entry = true
@@ -329,6 +335,89 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
         return true
     }
 
+    private fun checkOpcode(meta: Int, top: Int): Int {
+        if (meta >= 0) {
+            val consumed = (meta ushr 5) and 31
+            val next = top + 4 * ((meta and 31) - consumed)
+            if (top + 4 < 4 * consumed) fail("stack underflow")
+            else if (next >= 4096) fail("stack overflow")
+            else if (!charge((meta ushr 10).toLong())) fail("out of gas")
+            else return next
+        } else fail("invalid opcode")
+        return Int.MIN_VALUE
+    }
+
+    private fun executeFusion(schedule: Schedule, id: Int, op: Int, pc: Int, top: Int): Long {
+        var at = top
+        val next = when {
+            id < 256 -> {
+                if (id == 0x57 || id == 0x52) at -= 4
+                if (id == 0x51) at += 4
+                fusedPush(schedule, op, id, pc, top)
+            }
+            id >= Schedule.POP_RUN -> {
+                val count = id - Schedule.POP_RUN
+                gasLeft -= 2L * (count - 1)
+                at -= count * 4
+                pc + count
+            }
+            id == Schedule.ISZERO_PUSH_JUMPI || id == Schedule.DUP_CMP_JUMPI -> {
+                val pushPc = if (id == Schedule.ISZERO_PUSH_JUMPI) pc + 1 else pc + 3
+                val take = if (id == Schedule.ISZERO_PUSH_JUMPI) {
+                    at -= 4
+                    gasLeft -= 13
+                    zero(top)
+                } else {
+                    gasLeft -= 19
+                    val a = top - (op - 0x80) * 4
+                    val dup = (code[pc + 1].toInt() and 255) - 0x80
+                    val b = if (dup == 0) a else top - (dup - 1) * 4
+                    compareWords(code[pc + 2].toInt(), b, a)
+                }
+                if (take) target(schedule, pushPc) else pushPc + (code[pushPc].toInt() and 255) - 0x5d
+            }
+            id == Schedule.PUSH_SWAP_DIV -> {
+                gasLeft -= 8
+                System.arraycopy(stack, top, stack, top + 4, 4)
+                System.arraycopy(schedule.immediates, schedule.immediateAt(pc), stack, top, 4)
+                math.binary(4, stack, top + 4, top)
+                pc + (op - 0x5f) + 3
+            }
+            else -> {
+                if (!extraFusion(id, op, pc, top)) return -1L
+                if (id == Schedule.SWAP_POP) at -= 4
+                pc + when (id) {
+                    Schedule.SWAP_POP -> 2
+                    Schedule.MLOAD_PUSH_SAR -> 4
+                    else -> 3
+                }
+            }
+        }
+        return (next.toLong() shl 32) or (at + 4).toLong()
+    }
+
+    private fun compareWords(op: Int, left: Int, right: Int): Boolean {
+        for (i in 3 downTo 0) {
+            val a = stack[left + i]
+            val b = stack[right + i]
+            if (a != b) {
+                val lt = if (i == 3 && (op == 0x12 || op == 0x13)) a < b else java.lang.Long.compareUnsigned(a, b) < 0
+                return when (op) { 0x10, 0x12 -> lt; 0x11, 0x13 -> !lt; else -> false }
+            }
+        }
+        return op == 0x14
+    }
+
+    private fun target(schedule: Schedule, pushPc: Int): Int {
+        val at = schedule.immediateAt(pushPc)
+        val imm = schedule.immediates
+        if (imm[at + 1] or imm[at + 2] or imm[at + 3] != 0L || !jump(schedule, imm[at], false, null)) {
+            fail("invalid jump")
+            return -1
+        }
+        return imm[at].toInt()
+    }
+
     private fun fusedPush(schedule: Schedule, push: Int, second: Int, pc: Int, top: Int): Int {
         val at = schedule.immediateAt(pc)
         val imm = schedule.immediates
@@ -336,10 +425,12 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
         when (second) {
             0x56, 0x57 -> {
                 if (second == 0x56 || !zero(top)) {
-                    if (imm[at + 1] or imm[at + 2] or imm[at + 3] != 0L ||
-                        !jump(schedule, imm[at], false, null)) return -1
-                    return imm[at].toInt()
+                    return target(schedule, pc)
                 }
+            }
+            0x51, 0x52 -> {
+                System.arraycopy(imm, at, stack, top + 4, 4)
+                if (!ordinary(second, pc + push - 0x5e, top + 4, if (second == 0x51) top + 4 else top - 4)) return -1
             }
             0x16 -> for (i in 0..3) stack[top+i] = stack[top+i] and imm[at+i]
             0x17 -> for (i in 0..3) stack[top+i] = stack[top+i] or imm[at+i]
@@ -352,7 +443,15 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore()) {
         return pc + (push - 0x5f) + 2
     }
 
-    private fun canFuse(id: Int, op: Int, top: Int): Boolean = when (id) {
+    private fun canFuse(id: Int, op: Int, pc: Int, top: Int): Boolean = when (id) {
+        in Schedule.POP_RUN + 2..Schedule.POP_RUN + 32 -> {
+            val count = id - Schedule.POP_RUN
+            top + 4 >= count * 4 && gasLeft >= 2L * count
+        }
+        Schedule.PUSH_SWAP_DIV -> top in 0..4088 && gasLeft >= 11
+        Schedule.ISZERO_PUSH_JUMPI -> top in 0..4088 && gasLeft >= 16
+        Schedule.DUP_CMP_JUMPI -> top < 4088 && top >= (op - 0x80) * 4 &&
+            top + 4 >= ((code[pc + 1].toInt() and 255) - 0x80) * 4 && gasLeft >= 22
         Schedule.SWAP_POP -> top >= 4 && gasLeft >= 5
         Schedule.DUP_SWAP_ADD -> top in 4..4088 && gasLeft >= 9
         Schedule.DUP_SWAP_MUL -> top in 4..4088 && gasLeft >= 11

@@ -65,6 +65,33 @@ object VmChecks {
             check(vm.output.contentEquals(expected) && vm.gasLeft == left && observed == 1)
         }
 
+        // Cross-check fused/defused control flow including an untaken branch whose
+        // destination is outside code, and every boundary around the block gas cost.
+        val end = bytes(0x5f, 0x52, 0x60, 32, 0x5f, 0xf3)
+        val guard = bytes(0x60, 9, 0x60, 7, 0x81, 0x81, 0x10, 0x60, 11, 0x57, 0xfe, 0x5b, 0x01) + end
+        val noJump = bytes(0x60, 1, 0x15, 0x60, 255, 0x57, 0x60, 8) + end
+        val branches = listOf(guard, noJump,
+            bytes(0x60, 1, 0x15, 0x60, 6, 0x57, 0x5b, 0x60, 2) + end,
+            bytes(0x60, 42, 0x60, 6, 0x90, 4) + end,
+            bytes(0x60, 42, 0x60, 1, 0x60, 2, 0x50, 0x50) + end,
+            bytes(0x60, 0, 0x51) + end,
+            bytes(0x60, 19, 0x60, 4, 0x52, 0x60, 4, 0x51) + end)
+        val defused = Vm(fusionEnabled = false)
+        for (program in branches) for (gas in 0L..65L) {
+            val good = defused.run(program, gas, tier = 1)
+            check(vm.run(program, gas, tier = 1) == good)
+            check(vm.output.contentEquals(defused.output) && vm.gasLeft == defused.gasLeft && vm.error == defused.error)
+        }
+        check(vm.run(guard, 100, tier = 1) && vm.output[31].toInt() == 16)
+        var fusedCount = 0
+        val census = object : VmTrace() {
+            override fun dispatch(vm: Vm, pc: Int, op: Int, tier: Int) {
+                if (op >= 256) fusedCount++
+            }
+        }
+        check(defused.runTraced(guard, 100, Vm.EMPTY, Fork.OSAKA, 1, census) && fusedCount == 0)
+        check(vm.runTraced(guard, 100, Vm.EMPTY, Fork.OSAKA, 1, census) && fusedCount > 0)
+
         val save = bytes(0x60, 77, 0x5f, 0x55, 0x5f, 0x5f, 0xfd)
         check(!vm.run(save, 50000) && vm.error == "revert")
         val slot = vm.slots.slot(vm.account, 0, 0, 0, 0)

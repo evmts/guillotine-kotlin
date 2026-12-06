@@ -9,6 +9,7 @@ android {
     namespace = "io.evmts.guillotine"
     compileSdk = 35
     defaultConfig { minSdk = 26 }
+    testOptions { targetSdk = 35 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8

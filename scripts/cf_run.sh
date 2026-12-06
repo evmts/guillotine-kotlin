@@ -7,14 +7,21 @@ CFBOX="$HOME/.vibe-orch/bin/cfbox"
 
 NEED_EEST="${NEED_EEST:-0}"
 NEED_BENCH="${NEED_BENCH:-0}"
-CMD="${*:-kotlinc -version && java -version}"
+if (( $# )); then
+  CMD="$*"
+else
+  CMD='./scripts/test.sh && ./scripts/build_dex.sh'
+  if [[ "$NEED_EEST" == 1 || "$NEED_BENCH" == 1 ]]; then CMD+=' && ./scripts/build_cli.sh'; fi
+  if [[ "$NEED_EEST" == 1 ]]; then CMD+=' && ./guillotine-kotlin-eest --all-tiers'; fi
+  if [[ "$NEED_BENCH" == 1 ]]; then CMD+=' && python3 scripts/trace_check.py && python3 scripts/parity.py'; fi
+fi
 
 KT_URL=$("$CFBOX" sign --hours 24 cache/guillotine-kotlin-toolchain.tzst)
 EEST_URL=$("$CFBOX" sign --hours 24 cache/guillotine-eest-v21.0.3.tzst)
 GUIL_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-guillotine-bins.tzst)
 W45_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-workloads-45.tzst)
 
-"$CFBOX" run --cpu 4 --r2 \
+exec "$CFBOX" run --cpu 4 --r2 \
   --env "KT_URL=$KT_URL" \
   --env "EEST_URL=$EEST_URL" \
   --env "GUIL_URL=$GUIL_URL" \
@@ -29,16 +36,16 @@ if ! command -v zstd >/dev/null 2>&1 || ! command -v java >/dev/null 2>&1; then
 fi
 mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
 PIDS=()
-curl -fsS "$KT_URL" | zstd -dcq | tar -xf - -C / &
+curl -fsS "$KT_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C / &
 PIDS+=($!)
 if [[ "$NEED_EEST" == "1" ]]; then
-  curl -fsS "$EEST_URL" | zstd -dcq | tar -xf - -C /tmp/eest &
+  curl -fsS "$EEST_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/eest &
   PIDS+=($!)
 fi
 if [[ "$NEED_BENCH" == "1" ]]; then
-  curl -fsS "$GUIL_URL" | zstd -dcq | tar -xf - -C /tmp/bins &
+  curl -fsS "$GUIL_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/bins &
   PIDS+=($!)
-  curl -fsS "$W45_URL" | zstd -dcq | tar -xf - -C /tmp &
+  curl -fsS "$W45_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp &
   PIDS+=($!)
 fi
 for p in "${PIDS[@]}"; do wait "$p"; done

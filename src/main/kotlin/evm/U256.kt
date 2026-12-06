@@ -32,8 +32,7 @@ class U256 {
         when (op) {
             0x01 -> add(words, top, next, words, next)
             0x02 -> {
-                multiply(words, top, words, next, product, 4)
-                copy(product, 0, words, next)
+                multiplyWord(words, top, words, next, words, next)
             }
             0x03 -> subtract(words, top, next)
             in 0x04..0x07 -> divide(op, words, top, next)
@@ -87,11 +86,11 @@ class U256 {
         small(wide, 0, 1)
         for (i in 0 until count) {
             if ((words[next + (i ushr 6)] ushr (i and 63)) and 1L != 0L) {
-                multiply(wide, 0, base, 0, product, 4)
+                multiplyWord(wide, 0, base, 0, product, 0)
                 copy(product, 0, wide, 0)
             }
             if (i + 1 < count) {
-                multiply(base, 0, base, 0, product, 4)
+                multiplyWord(base, 0, base, 0, product, 0)
                 copy(product, 0, base, 0)
             }
         }
@@ -214,6 +213,42 @@ class U256 {
             dst[at + i] = lo or (hi shl 32)
         }
     }
+
+    // Truncated Comba product. Inputs may alias the output.
+    private fun multiplyWord(a: LongArray, ai: Int, b: LongArray, bi: Int, out: LongArray, at: Int) {
+        val a0 = a[ai]
+        val a1 = a[ai + 1]
+        val a2 = a[ai + 2]
+        val a3 = a[ai + 3]
+        val b0 = b[bi]
+        val b1 = b[bi + 1]
+        val b2 = b[bi + 2]
+        val b3 = b[bi + 3]
+        val hi00 = mulHighUnsigned(a0, b0)
+        out[at] = a0 * b0
+        if ((a1 or a2 or a3 or b1 or b2 or b3) == 0L) {
+            out[at + 1] = hi00
+            out[at + 2] = 0L
+            out[at + 3] = 0L
+            return
+        }
+        val cross = hi00 + a0 * b1
+        val col1 = cross + a1 * b0
+        val carry1 = carry(cross, hi00) + carry(col1, cross)
+        val step0 = carry1 + mulHighUnsigned(a0, b1)
+        val step1 = step0 + mulHighUnsigned(a1, b0)
+        val step2 = step1 + a0 * b2
+        val step3 = step2 + a1 * b1
+        val col2 = step3 + a2 * b0
+        val carry2 = carry(step0, carry1) + carry(step1, step0) + carry(step2, step1) +
+            carry(step3, step2) + carry(col2, step3)
+        out[at + 1] = col1
+        out[at + 2] = col2
+        out[at + 3] = carry2 + mulHighUnsigned(a0, b2) + mulHighUnsigned(a1, b1) + mulHighUnsigned(a2, b0) +
+            a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0
+    }
+
+    private fun carry(sum: Long, operand: Long): Long = if (compareUnsigned(sum, operand) < 0) 1L else 0L
 
     private fun multiply(a: LongArray, ai: Int, b: LongArray, bi: Int, out: LongArray, limbs: Int) {
         var c0 = 0L
