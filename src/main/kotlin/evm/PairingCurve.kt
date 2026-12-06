@@ -5,7 +5,7 @@ import java.math.BigInteger
 /** alt_bn128 precompiles (EIP-196, EIP-197). */
 internal object Bn254 {
     private val seed = BigInteger.valueOf(4965661367192848881L)
-    private val fp = Fp(BigInteger("21888242871839275222246405745257275088696311157297823662689037894645226208583"))
+    private val fp = Fp.of(BigInteger("21888242871839275222246405745257275088696311157297823662689037894645226208583"))
     // psi(Q) = [6x^2]Q exactly when [r]Q = O: psi^2 - t psi + p = 0 and 36x^4 - 6x^2 t + p = r.
     private val pairing = Pairing(fp, 3, true, false, seed.multiply(BigInteger.valueOf(6)).add(TWO), false,
         seed.toLong(), true, seed.multiply(seed).multiply(BigInteger.valueOf(6)))
@@ -84,7 +84,7 @@ internal object Bn254 {
 internal object Bls12 {
     val order = hexInt("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001")
     private val seed = hexInt("d201000000010000")
-    val fp = Fp(hexInt("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab"))
+    val fp = Fp.of(hexInt("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab"))
     val pairing = Pairing(fp, 4, false, true, seed, true, seed.toLong(), false, seed)
     val g1 = pairing.g1
     val g2 = pairing.g2

@@ -89,13 +89,16 @@ fun main(args: Array<String>) {
     val bn = BigInteger("21888242871839275222246405745257275088696311157297823662689037894645226208583")
     val blsPrime = hexInt("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab")
     val arena = Arena()
-    for ((prime, bits) in listOf(bn to 32, bn to 29, blsPrime to 32, blsPrime to 28)) {
-        val field = Fp(prime, bits)
+    val secp = hexInt("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f")
+    val p256Prime = hexInt("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+    for ((prime, label) in listOf(bn to "bn254", secp to "secp256k1", p256Prime to "p256", blsPrime to "bls12_381")) {
+        val field = Fp.of(prime)
+        val bits = field.bits
         val len = if (prime.bitLength() > 256) 48 else 32
         val x = arena.take(field.w); val y = arena.take(field.w); val z = arena.take(field.w)
         check(field.read(arena, x, prime.subtract(BigInteger.valueOf(12345)).fixed(len), 0, len))
         check(field.read(arena, y, prime.shiftRight(1).fixed(len), 0, len))
-        val name = "${prime.bitLength()}bit_${field.w}x$bits"
+        val name = "${label}_${field.w}x$bits"
         measure("mont_${name}_100k_mul", 20, 21) { repeat(100_000) { field.mul(arena, x, x, y) } }
         measure("mont_${name}_100k_sqr", 20, 21) { repeat(100_000) { field.sqr(arena, x, x) } }
         measure("mont_${name}_100k_add", 20, 21) { repeat(100_000) { field.add(arena, x, x, y) } }

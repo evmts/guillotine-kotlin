@@ -48,8 +48,9 @@ object CryptoChecks {
             hexInt("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001"),
             hexInt("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab"))
         val s = Arena()
-        for (p in moduli) for (bits in intArrayOf(32, Fp.defaultBits(p))) {
-            val f = Fp(p, bits)
+        for (p in moduli) {
+            val f = Fp.of(p)
+            val bits = f.bits
             val len = if (p.bitLength() > 256) 48 else 32
             val a = s.take(f.w); val b = s.take(f.w); val r = s.take(f.w); val k = s.take(f.w)
             val out = ByteArray(len + 3)

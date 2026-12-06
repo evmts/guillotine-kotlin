@@ -6,7 +6,7 @@ import java.security.MessageDigest
 internal object Kzg {
     private val c = Bls12
     private val fp = c.fp
-    private val fr = Fp(c.order)
+    private val fr = Fp.of(c.order)
     private val n = fp.w
     private val base: LongArray by lazy {
         c.g1.baseTable(c.generator.copyOfRange(0, n), c.generator.copyOfRange(n, 2 * n))

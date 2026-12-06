@@ -18,16 +18,16 @@ internal fun BigInteger.writeFixed(out: ByteArray, at: Int, len: Int) {
 
 /** ECDSA over secp256k1 and P-256 on Montgomery limbs. Scalars and points are public. */
 internal object Signatures {
-    private val sp = Fp(hexInt("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f"))
-    private val sn = Fp(hexInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"))
+    private val sp = Fp.of(hexInt("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f"))
+    private val sn = Fp.of(hexInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"))
     private val seven = sp.constant(BigInteger.valueOf(7))
     private val secp = Curve(sp, false, seven)
     private val secpBase: LongArray by lazy {
         secp.baseTable(sp.constant(hexInt("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")),
             sp.constant(hexInt("483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8")))
     }
-    private val pp = Fp(hexInt("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"))
-    private val pn = Fp(hexInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
+    private val pp = Fp.of(hexInt("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"))
+    private val pn = Fp.of(hexInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
     private val p256 = Curve(pp, true, pp.constant(hexInt("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")))
     private val p256Base: LongArray by lazy {
         p256.baseTable(pp.constant(hexInt("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")),
