@@ -16,131 +16,97 @@ internal fun BigInteger.writeFixed(out: ByteArray, at: Int, len: Int) {
     System.arraycopy(bytes, bytes.size - n, out, at + len - n, n)
 }
 
-internal data class Affine(val x: BigInteger, val y: BigInteger)
-
-/** Nullable affine points represent infinity. Only used for public precompile inputs. */
-internal class PrimeCurve(val p: BigInteger, val a: BigInteger, val b: BigInteger, val r: BigInteger) {
-    fun contains(x: BigInteger, y: BigInteger): Boolean =
-        x >= ZERO && x < p && y >= ZERO && y < p && y * y % p == (x * x % p * x + a * x + b).mod(p)
-
-    fun add(u: Affine?, v: Affine?): Affine? {
-        if (u == null) return v
-        if (v == null) return u
-        val m = if (u.x == v.x) {
-            if (u.y != v.y || u.y == ZERO) return null
-            (THREE * u.x * u.x + a) * u.y.shiftLeft(1).modInverse(p) % p
-        } else (v.y - u.y).multiply((v.x - u.x).modInverse(p)).mod(p)
-        val x = (m * m - u.x - v.x).mod(p)
-        return Affine(x, (m * (u.x - x) - u.y).mod(p))
-    }
-
-    // Jacobian (X:Y:Z) maps to (X/Z^2, Y/Z^3). Each multiply pays for one inversion.
-    private data class Jacobian(val x: BigInteger, val y: BigInteger, val z: BigInteger)
-
-    private fun double(t: Jacobian): Jacobian? {
-        if (t.y == ZERO) return null
-        val xx = t.x * t.x % p
-        val yy = t.y * t.y % p
-        val yyyy = yy * yy % p
-        val s = (t.x * yy).shiftLeft(2) % p
-        val m = if (a == ZERO) THREE * xx else {
-            val zz = t.z * t.z % p
-            THREE * xx + a * (zz * zz % p)
-        }
-        val x = (m * m - s.shiftLeft(1)).mod(p)
-        val y = (m * (s - x) - yyyy.shiftLeft(3)).mod(p)
-        return Jacobian(x, y, (t.y * t.z).shiftLeft(1) % p)
-    }
-
-    private fun addMixed(t: Jacobian, u: Affine): Jacobian? {
-        val zz = t.z * t.z % p
-        val h = (u.x * zz - t.x).mod(p)
-        val r = (u.y * zz % p * t.z - t.y).mod(p)
-        if (h == ZERO) return if (r == ZERO) double(t) else null
-        val hh = h * h % p
-        val hhh = h * hh % p
-        val v = t.x * hh % p
-        val x = (r * r - hhh - v.shiftLeft(1)).mod(p)
-        val y = (r * (v - x) - t.y * hhh).mod(p)
-        return Jacobian(x, y, t.z * h % p)
-    }
-
-    fun mul(u: Affine?, k: BigInteger): Affine? {
-        if (u == null || k == ZERO) return null
-        val first = Jacobian(u.x, u.y, ONE)
-        var t: Jacobian? = first
-        for (i in k.bitLength() - 2 downTo 0) {
-            if (t != null) t = double(t)
-            if (k.testBit(i)) t = if (t == null) first else addMixed(t, u)
-        }
-        if (t == null) return null
-        val iz = t.z.modInverse(p)
-        val zz = iz * iz % p
-        return Affine(t.x * zz % p, t.y * zz % p * iz % p)
-    }
-
-    fun neg(point: Affine?): Affine? = point?.let { Affine(it.x, it.y.negate().mod(p)) }
-
-    fun read(input: ByteArray, at: Int, width: Int): Affine? {
-        val x = readUnsigned(input, at, width)
-        val y = readUnsigned(input, at + width, width)
-        if (x == ZERO && y == ZERO) return null
-        require(contains(x, y))
-        return Affine(x, y)
-    }
-
-    fun encode(point: Affine?, width: Int): ByteArray {
-        val out = ByteArray(width * 2)
-        point?.x?.writeFixed(out, 0, width)
-        point?.y?.writeFixed(out, width, width)
-        return out
-    }
-}
-
+/** ECDSA over secp256k1 and P-256 on Montgomery limbs. Scalars and points are public. */
 internal object Signatures {
-    private val secp = PrimeCurve(
-        hexInt("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f"), ZERO, BigInteger.valueOf(7),
-        hexInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"))
-    private val secpG = Affine(hexInt("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
-        hexInt("483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"))
-    private val p256 = PrimeCurve(
-        hexInt("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"), THREE.negate(),
-        hexInt("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"),
-        hexInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
-    private val p256G = Affine(hexInt("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"),
-        hexInt("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"))
+    private val sp = Fp(hexInt("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f"))
+    private val sn = Fp(hexInt("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"))
+    private val seven = sp.constant(BigInteger.valueOf(7))
+    private val secp = Curve(sp, false, seven)
+    private val secpBase: LongArray by lazy {
+        secp.baseTable(sp.constant(hexInt("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")),
+            sp.constant(hexInt("483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8")))
+    }
+    private val pp = Fp(hexInt("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"))
+    private val pn = Fp(hexInt("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
+    private val p256 = Curve(pp, true, pp.constant(hexInt("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")))
+    private val p256Base: LongArray by lazy {
+        p256.baseTable(pp.constant(hexInt("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")),
+            pp.constant(hexInt("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")))
+    }
 
-    fun recover(input: ByteArray, keccak: Keccak): ByteArray {
-        val z = readUnsigned(input, 0, 32)
-        val v = readUnsigned(input, 32, 32)
-        val r = readUnsigned(input, 64, 32)
-        val s = readUnsigned(input, 96, 32)
-        if (v != BigInteger.valueOf(27) && v != BigInteger.valueOf(28)) return EMPTY_PRECOMPILE_BYTES
-        if (r <= ZERO || s <= ZERO || r >= secp.r || s >= secp.r) return EMPTY_PRECOMPILE_BYTES
-        val y2 = (r * r % secp.p * r + secp.b) % secp.p
-        var y = y2.modPow((secp.p + ONE).shiftRight(2), secp.p)
-        if (y * y % secp.p != y2) return EMPTY_PRECOMPILE_BYTES
-        if (y.testBit(0) == v.testBit(0)) y = secp.p - y
-        val inverse = r.modInverse(secp.r)
-        val publicKey = secp.add(secp.mul(Affine(r, y), s * inverse % secp.r),
-            secp.mul(secpG, z.negate().multiply(inverse).mod(secp.r))) ?: return EMPTY_PRECOMPILE_BYTES
+    fun recover(input: ByteArray, keccak: Keccak): ByteArray = recover(input)
+
+    fun recover(input: ByteArray): ByteArray {
+        var high = 0
+        for (i in 32 until 63) if (i < input.size) high = high or input[i].toInt()
+        val v = if (input.size > 63) input[63].toInt() else 0
+        if (high != 0 || (v != 27 && v != 28)) return EMPTY_PRECOMPILE_BYTES
+        val s = Arena.get()
+        val r = s.take(8)
+        val sig = s.take(8)
+        val z = s.take(8)
+        val u1 = s.take(8)
+        val u2 = s.take(8)
+        val point = s.take(24)
+        val affine = s.take(16)
+        if (!sn.read(s, r, input, 64, 32) || sn.isZero(s, r)) return EMPTY_PRECOMPILE_BYTES
+        if (!sn.read(s, sig, input, 96, 32) || sn.isZero(s, sig)) return EMPTY_PRECOMPILE_BYTES
+        sn.readReduced(s, z, input, 0, 32)
+        sp.read(s, point, input, 64, 32)
+        sp.sqr(s, affine, point)
+        sp.mul(s, affine, affine, point)
+        sp.load(s, affine + 8, seven)
+        sp.add(s, affine, affine, affine + 8)
+        if (!sp.sqrt(s, point + 8, affine)) return EMPTY_PRECOMPILE_BYTES
+        if (sp.sgn0(s, point + 8) == (v == 27)) sp.neg(s, point + 8, point + 8)
+        sp.one(s, point + 16)
+        sn.inv(s, r, r)
+        sn.mul(s, u1, z, r)
+        sn.neg(s, u1, u1)
+        sn.mul(s, u2, sig, r)
+        sn.raw(s, u1, u1)
+        sn.raw(s, u2, u2)
+        secp.mulBase(s, point, u1, secpBase, u2, point, 8)
+        if (!secp.toAffine(s, affine, point)) return EMPTY_PRECOMPILE_BYTES
+        val encoded = s.bytes
+        sp.write(s, affine, encoded, 0, 32)
+        sp.write(s, affine + 8, encoded, 32, 32)
         val out = ByteArray(32)
-        keccak.hash(secp.encode(publicKey, 32), 0, 64, out, 0)
+        s.keccak.hash(encoded, 0, 64, out, 0)
         out.fill(0, 0, 12)
         return out
     }
 
     fun p256Verify(input: ByteArray): ByteArray {
         if (input.size != 160) return EMPTY_PRECOMPILE_BYTES
-        val r = readUnsigned(input, 32, 32)
-        val s = readUnsigned(input, 64, 32)
-        if (r <= ZERO || s <= ZERO || r >= p256.r || s >= p256.r) return EMPTY_PRECOMPILE_BYTES
-        val q = Affine(readUnsigned(input, 96, 32), readUnsigned(input, 128, 32))
-        if (!p256.contains(q.x, q.y)) return EMPTY_PRECOMPILE_BYTES
-        val w = s.modInverse(p256.r)
-        val z = readUnsigned(input, 0, 32)
-        val result = p256.add(p256.mul(p256G, z * w % p256.r), p256.mul(q, r * w % p256.r))
-        return if (result != null && result.x % p256.r == r) booleanWord(true) else EMPTY_PRECOMPILE_BYTES
+        val s = Arena.get()
+        val r = s.take(8)
+        val sig = s.take(8)
+        val z = s.take(8)
+        val u1 = s.take(8)
+        val u2 = s.take(8)
+        val point = s.take(24)
+        val affine = s.take(16)
+        if (!pn.read(s, r, input, 32, 32) || pn.isZero(s, r)) return EMPTY_PRECOMPILE_BYTES
+        if (!pn.read(s, sig, input, 64, 32) || pn.isZero(s, sig)) return EMPTY_PRECOMPILE_BYTES
+        if (!pp.read(s, affine, input, 96, 32) || !pp.read(s, affine + 8, input, 128, 32) ||
+            !p256.onCurve(s, affine)) return EMPTY_PRECOMPILE_BYTES
+        pn.readReduced(s, z, input, 0, 32)
+        pn.inv(s, sig, sig)
+        pn.mul(s, u1, z, sig)
+        pn.mul(s, u2, r, sig)
+        pn.raw(s, u1, u1)
+        pn.raw(s, u2, u2)
+        p256.fromAffine(s, point, affine)
+        p256.mulBase(s, point, u1, p256Base, u2, point, 8)
+        if (!p256.toAffine(s, affine, point)) return EMPTY_PRECOMPILE_BYTES
+        pp.raw(s, u1, affine)
+        pn.reduceRaw(s, u1)
+        pn.raw(s, u2, r)
+        val m = s.m
+        var difference = 0L
+        for (i in 0 until 8) difference = difference or (m[u1 + i] xor m[u2 + i])
+        return if (difference == 0L) booleanWord(true) else EMPTY_PRECOMPILE_BYTES
     }
 }
 

@@ -2,245 +2,253 @@ package evm
 
 import java.math.BigInteger
 
-internal data class Fp2(val a: BigInteger, val b: BigInteger)
-internal data class TwistPoint(val x: Fp2, val y: Fp2)
+/** alt_bn128 precompiles (EIP-196, EIP-197). */
+internal object Bn254 {
+    private val seed = BigInteger.valueOf(4965661367192848881L)
+    private val fp = Fp(BigInteger("21888242871839275222246405745257275088696311157297823662689037894645226208583"))
+    // psi(Q) = [6x^2]Q exactly when [r]Q = O: psi^2 - t psi + p = 0 and 36x^4 - 6x^2 t + p = r.
+    private val pairing = Pairing(fp, 3, true, false, seed.multiply(BigInteger.valueOf(6)).add(TWO), false,
+        seed.toLong(), true, seed.multiply(seed).multiply(BigInteger.valueOf(6)))
+    private val g1 = pairing.g1
+    private val g2 = pairing.g2
+    private val f2 = pairing.f2
 
-/** Sextic twists over Fp[i]/(i²+1), with w⁶=xi for the degree-12 extension. */
-internal class PairingCurve(val base: PrimeCurve, private val xi: Fp2, private val multiplyTwist: Boolean) {
-    val p = base.p
-    val zero = Fp2(ZERO, ZERO)
-    val one = Fp2(ONE, ZERO)
-    private val invXi = inv(xi)
-    private val twistB = scale(if (multiplyTwist) xi else invXi, base.b)
-    private val half = TWO.modInverse(p)
-    private val sqrtExponent = (p + ONE).shiftRight(2)
-    private val hardExponent = (p.pow(4) - p.pow(2) + ONE) / base.r
-    // Exponent digits in radix p let four Frobenius conjugates share each squaring.
-    private val hardDigits = Array(4) { (hardExponent / p.pow(it)) % p }
-    private val frobenius: Array<Fp2> by lazy {
-        val factor = pow(xi, (p - ONE) / BigInteger.valueOf(6))
-        val table = Array(6) { one }
-        for (i in 1..5) table[i] = mul(table[i - 1], factor)
-        table
+    /** Reads an affine point. False for the encoding of infinity. */
+    private fun readG1(s: Arena, r: Int, input: ByteArray, at: Int): Boolean {
+        val okX = fp.read(s, r, input, at, 32)
+        val okY = fp.read(s, r + 8, input, at + 32, 32)
+        require(okX && okY)
+        if (fp.isZero(s, r) && fp.isZero(s, r + 8)) return false
+        require(g1.onCurve(s, r))
+        return true
     }
 
-    private fun frob(x: Array<Fp2>): Array<Fp2> = Array(6) {
-        mul(Fp2(x[it].a,x[it].b.negate()),frobenius[it])
-    }
-
-    fun add(x: Fp2, y: Fp2) = Fp2((x.a + y.a).mod(p), (x.b + y.b).mod(p))
-    fun sub(x: Fp2, y: Fp2) = Fp2((x.a - y.a).mod(p), (x.b - y.b).mod(p))
-    fun neg(x: Fp2) = Fp2(x.a.negate().mod(p), x.b.negate().mod(p))
-    fun mul(x: Fp2, y: Fp2) = Fp2((x.a * y.a - x.b * y.b).mod(p), (x.a * y.b + x.b * y.a).mod(p))
-    fun scale(x: Fp2, k: BigInteger) = Fp2((x.a * k).mod(p), (x.b * k).mod(p))
-    fun inv(x: Fp2): Fp2 {
-        val i = (x.a * x.a + x.b * x.b).modInverse(p)
-        return Fp2(x.a * i % p, x.b.negate().multiply(i).mod(p))
-    }
-    private fun pow(x: Fp2, k: BigInteger): Fp2 {
-        var acc = one
-        for (bit in k.bitLength() - 1 downTo 0) {
-            acc = mul(acc, acc)
-            if (k.testBit(bit)) acc = mul(acc, x)
-        }
-        return acc
-    }
-
-    fun sqrt(x: Fp2): Fp2? {
-        if (x == zero) return zero
-        if (x.b == ZERO) {
-            val root = x.a.modPow(sqrtExponent, p)
-            return if (root * root % p == x.a) Fp2(root, ZERO) else Fp2(ZERO, root)
-        }
-        val norm = (x.a * x.a + x.b * x.b) % p
-        val g = norm.modPow(sqrtExponent, p)
-        if (g * g % p != norm) return null
-        var delta = (x.a + g) * half % p
-        var a = delta.modPow(sqrtExponent, p)
-        if (a * a % p != delta) {
-            delta = (x.a - g).multiply(half).mod(p)
-            a = delta.modPow(sqrtExponent, p)
-        }
-        return Fp2(a, x.b * a.shiftLeft(1).modInverse(p) % p)
-    }
-
-    fun ordinate2(x: Fp2): Fp2 = add(mul(mul(x, x), x), twistB)
-    fun addPoint(u: TwistPoint?, v: TwistPoint?): TwistPoint? {
-        if (u == null) return v
-        if (v == null) return u
-        val m = if (u.x == v.x) {
-            if (u.y != v.y || u.y == zero) return null
-            mul(scale(mul(u.x,u.x), THREE), inv(scale(u.y,TWO)))
-        } else mul(sub(v.y,u.y), inv(sub(v.x,u.x)))
-        val x = sub(sub(mul(m,m),u.x),v.x)
-        return TwistPoint(x, sub(mul(m, sub(u.x,x)),u.y))
-    }
-
-    private data class Jacobian(val x: Fp2, val y: Fp2, val z: Fp2)
-
-    private fun double(t: Jacobian): Jacobian? {
-        if (t.y == zero) return null
-        val yy = mul(t.y,t.y)
-        val yyyy = mul(yy, yy)
-        val xyy = mul(t.x,yy)
-        val s = scale(xyy,BigInteger.valueOf(4))
-        val m = scale(mul(t.x,t.x),THREE)
-        val x = sub(mul(m,m),add(s,s))
-        val y = sub(mul(m,sub(s,x)),scale(yyyy,BigInteger.valueOf(8)))
-        val yz = mul(t.y,t.z)
-        return Jacobian(x,y,add(yz,yz))
-    }
-
-    private fun addMixed(t: Jacobian, q: TwistPoint): Jacobian? {
-        val zz = mul(t.z,t.z)
-        val h = sub(mul(q.x,zz),t.x)
-        val r = sub(mul(mul(q.y,zz),t.z),t.y)
-        if (h == zero) return if (r == zero) double(t) else null
-        val hh = mul(h,h)
-        val hhh = mul(h,hh)
-        val v = mul(t.x,hh)
-        val x = sub(sub(mul(r,r),hhh),add(v,v))
-        val y = sub(mul(r,sub(v,x)),mul(t.y,hhh))
-        return Jacobian(x,y,mul(t.z,h))
-    }
-
-    fun multiply(u: TwistPoint?, k: BigInteger): TwistPoint? {
-        if (u == null || k == ZERO) return null
-        val first = Jacobian(u.x,u.y,one)
-        var acc: Jacobian? = first
-        for (i in k.bitLength() - 2 downTo 0) {
-            if (acc != null) acc = double(acc)
-            if (k.testBit(i)) acc = if (acc == null) first else addMixed(acc,u)
-        }
-        if (acc == null) return null
-        val iz = inv(acc.z)
-        val zz = mul(iz,iz)
-        return TwistPoint(mul(acc.x,zz),mul(mul(acc.y,zz),iz))
-    }
-
-    fun field(input: ByteArray, at: Int, width: Int): BigInteger {
-        val k = readUnsigned(input, at, width)
-        require(k < p)
-        return k
-    }
-
-    fun field2(input: ByteArray, at: Int, width: Int, imaginaryFirst: Boolean): Fp2 {
-        val c = field(input, at, width)
-        val d = field(input, at + width, width)
-        return if (imaginaryFirst) Fp2(d,c) else Fp2(c,d)
-    }
-
-    fun read2(input: ByteArray, at: Int, width: Int, imaginaryFirst: Boolean): TwistPoint? {
-        val x = field2(input, at, width, imaginaryFirst)
-        val y = field2(input, at + 2 * width, width, imaginaryFirst)
-        if (x == zero && y == zero) return null
-        require(mul(y,y) == ordinate2(x))
-        return TwistPoint(x,y)
-    }
-
-    fun encode2(q: TwistPoint?): ByteArray {
-        val out = ByteArray(256)
-        if (q != null) {
-            q.x.a.writeFixed(out, 0, 64)
-            q.x.b.writeFixed(out, 64, 64)
-            q.y.a.writeFixed(out, 128, 64)
-            q.y.b.writeFixed(out, 192, 64)
+    private fun encode(s: Arena, p: Int): ByteArray {
+        val out = ByteArray(64)
+        val t = s.take(16)
+        if (g1.toAffine(s, t, p)) {
+            fp.write(s, t, out, 0, 32)
+            fp.write(s, t + 8, out, 32, 32)
         }
         return out
     }
 
-    private fun unit12() = Array(6) { if (it == 0) one else zero }
-
-    // Accumulate each coefficient in Z before reducing it once modulo the field prime.
-    private fun product(x: Array<Fp2>, y: Array<Fp2>): Array<Fp2> {
-        val real = Array(11) { ZERO }
-        val imag = Array(11) { ZERO }
-        for (i in 0..5) {
-            val u = x[i]
-            if (u == zero) continue
-            for (j in 0..5) {
-                val v = y[j]
-                if (v == zero) continue
-                real[i+j] += u.a * v.a - u.b * v.b
-                imag[i+j] += u.a * v.b + u.b * v.a
-            }
-        }
-        for (i in 6..10) {
-            real[i-6] += real[i] * xi.a - imag[i] * xi.b
-            imag[i-6] += real[i] * xi.b + imag[i] * xi.a
-        }
-        return Array(6) { Fp2(real[it].mod(p), imag[it].mod(p)) }
+    fun add(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val a = s.take(16)
+        val b = s.take(16)
+        val p = s.take(24)
+        val first = readG1(s, a, input, 0)
+        val second = readG1(s, b, input, 64)
+        if (first) g1.fromAffine(s, p, a) else g1.setInfinity(s, p)
+        if (second) g1.addMixed(s, p, p, b)
+        return encode(s, p)
     }
 
-    private inner class MillerTerm(val g: Affine, q: TwistPoint) {
-        var accumulator: Affine? = g
-        val qx = if (multiplyTwist) mul(q.x, invXi) else q.x
-        val qy = if (multiplyTwist) mul(q.y, invXi) else q.y
-
-        fun line(v: Affine?): Array<Fp2> {
-            val u = accumulator
-            if (u == null || v == null) {
-                accumulator = u ?: v
-                return unit12()
-            }
-            val slope = if (u.x == v.x) {
-                if (u.y != v.y || u.y == ZERO) {
-                    accumulator = null
-                    return unit12()
-                }
-                THREE * u.x * u.x * u.y.shiftLeft(1).modInverse(p) % p
-            } else (v.y - u.y).multiply((v.x - u.x).modInverse(p)).mod(p)
-            val x = (slope * slope - u.x - v.x).mod(p)
-            accumulator = Affine(x, (slope * (u.x - x) - u.y).mod(p))
-            val line = Array(6) { zero }
-            line[0] = Fp2((slope * u.x - u.y).mod(p), ZERO)
-            line[if (multiplyTwist) 4 else 2] = scale(qx, slope.negate())
-            line[3] = qy
-            return line
-        }
+    fun mul(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val a = s.take(16)
+        val k = s.take(8)
+        val p = s.take(24)
+        if (readG1(s, a, input, 0)) g1.fromAffine(s, p, a) else g1.setInfinity(s, p)
+        fp.readRaw(s, k, input, 64, 32)
+        g1.mul(s, p, p, k, 8)
+        return encode(s, p)
     }
 
-    /** Shared reduced Tate pairing. Vertical denominators lie in Fp6 and vanish in the final power. */
-    fun pairingCheck(points: List<Pair<Affine?, TwistPoint?>>): Boolean {
-        val terms = ArrayList<MillerTerm>(points.size)
-        for ((g,q) in points) if (g != null && q != null) terms.add(MillerTerm(g,q))
-        if (terms.isEmpty()) return true
-        var f = unit12()
-        for (bit in base.r.bitLength() - 2 downTo 0) {
-            f = product(f, f)
-            for (term in terms) f = product(f,term.line(term.accumulator))
-            if (base.r.testBit(bit)) for (term in terms) f = product(f,term.line(term.g))
+    fun pairing(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val count = input.size / 192
+        s.reserve(count * pairing.pairSize + 8192)
+        val pairs = s.take(count * pairing.pairSize)
+        var used = 0
+        for (i in 0 until count) {
+            val at = i * 192
+            val pair = pairs + used * pairing.pairSize
+            val q = pair + 16
+            val first = readG1(s, pair, input, at)
+            val ok = fp.read(s, q + 8, input, at + 64, 32) and fp.read(s, q, input, at + 96, 32) and
+                fp.read(s, q + 24, input, at + 128, 32) and fp.read(s, q + 16, input, at + 160, 32)
+            require(ok)
+            val second = !(f2.isZero(s, q) && f2.isZero(s, q + 16))
+            if (second) require(g2.onCurve(s, q) && pairing.inG2(s, q))
+            if (first && second) used++
         }
-        // e = (p^6-1)(p^2+1)(p^4-p^2+1)/r. For a product-to-one test the
-        // p^6-1 factor is just a membership test in the nonzero subfield Fp6.
-        val easy = product(f, frob(frob(f)))
-        val table = Array(16) { unit12() }
-        var conjugate = easy
-        for (j in 0..3) {
-            val high = 1 shl j
-            table[high] = conjugate
-            for (i in 1 until high) table[high + i] = product(table[i],conjugate)
-            if (j < 3) conjugate = frob(conjugate)
-        }
-        var acc = unit12()
-        for (bit in p.bitLength() - 1 downTo 0) {
-            acc = product(acc,acc)
-            var mask = 0
-            for (j in 0..3) if (hardDigits[j].testBit(bit)) mask = mask or (1 shl j)
-            if (mask != 0) acc = product(acc,table[mask])
-        }
-        return acc[1] == zero && acc[3] == zero && acc[5] == zero &&
-            (acc[0] != zero || acc[2] != zero || acc[4] != zero)
+        return booleanWord(pairing.check(s, pairs, used))
     }
 }
 
-internal object PairingCurves {
-    val bn = PairingCurve(PrimeCurve(
-        BigInteger("21888242871839275222246405745257275088696311157297823662689037894645226208583"),
-        ZERO, THREE, BigInteger("21888242871839275222246405745257275088548364400416034343698204186575808495617")),
-        Fp2(BigInteger.valueOf(9),ONE),false)
-    val bls = PairingCurve(PrimeCurve(
-        hexInt("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab"),
-        ZERO, BigInteger.valueOf(4), hexInt("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001")),
-        Fp2(ONE,ONE),true)
+/** BLS12-381 precompiles (EIP-2537) and the shared curve for EIP-4844. */
+internal object Bls12 {
+    val order = hexInt("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001")
+    private val seed = hexInt("d201000000010000")
+    val fp = Fp(hexInt("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab"))
+    val pairing = Pairing(fp, 4, false, true, seed, true, seed.toLong(), false, seed)
+    val g1 = pairing.g1
+    val g2 = pairing.g2
+    val f2 = pairing.f2
+    val seedLimbs = scalarLimbs(seed)
+    private val seedSquared = scalarLimbs(seed.multiply(seed))
+    val generator: LongArray = fp.constant(hexInt("17f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb")) +
+        fp.constant(hexInt("08b3f481e3aaa0f1a09e30ed741d8ae4fcf5e095d5d00af600db18cb2c04b3edd03cc744a2888ae40caa232946c5e7e1"))
+    // phi(x, y) = (beta x, y) acts on the order-r subgroup as [-x^2], and
+    // phi^2 + phi + 1 = 0 with x^4 - x^2 + 1 = r makes the test exact.
+    private val beta: LongArray
+
+    init {
+        val p = fp.modulus
+        val root = p.subtract(THREE).modPow(p.add(ONE).shiftRight(2), p)
+        val candidate = root.subtract(ONE).multiply(TWO.modInverse(p)).mod(p)
+        val s = Arena()
+        val g = s.take(24)
+        System.arraycopy(generator, 0, s.m, g, 24)
+        val first = fp.constant(candidate)
+        val second = fp.constant(candidate.multiply(candidate).mod(p))
+        val matchesFirst = endomorphismTest(s, g, first)
+        val matchesSecond = endomorphismTest(s, g, second)
+        check(matchesFirst != matchesSecond)
+        beta = if (matchesFirst) first else second
+    }
+
+    private fun endomorphismTest(s: Arena, p: Int, coefficient: LongArray): Boolean {
+        val t = s.take(g1.size + 24)
+        g1.fromAffine(s, t, p)
+        g1.mulConst(s, t, t, seedSquared)
+        fp.mulConst(s, t + g1.size, p, coefficient)
+        fp.neg(s, t + g1.size + 12, p + 12)
+        val ok = g1.equalsAffine(s, t, t + g1.size)
+        s.sp = t
+        return ok
+    }
+
+    fun inG1(s: Arena, p: Int): Boolean = endomorphismTest(s, p, beta)
+
+    private fun readFp(s: Arena, r: Int, input: ByteArray, at: Int): Boolean {
+        var high = 0
+        for (i in at until at + 16) high = high or input[i].toInt()
+        return (high == 0) and fp.read(s, r, input, at + 16, 48)
+    }
+
+    fun readField(s: Arena, r: Int, input: ByteArray, at: Int) = require(readFp(s, r, input, at))
+
+    fun readG1(s: Arena, r: Int, input: ByteArray, at: Int): Boolean {
+        val ok = readFp(s, r, input, at) and readFp(s, r + 12, input, at + 64)
+        require(ok)
+        if (fp.isZero(s, r) && fp.isZero(s, r + 12)) return false
+        require(g1.onCurve(s, r))
+        return true
+    }
+
+    fun readG2(s: Arena, r: Int, input: ByteArray, at: Int): Boolean {
+        val ok = readFp(s, r, input, at) and readFp(s, r + 12, input, at + 64) and
+            readFp(s, r + 24, input, at + 128) and readFp(s, r + 36, input, at + 192)
+        require(ok)
+        if (f2.isZero(s, r) && f2.isZero(s, r + 24)) return false
+        require(g2.onCurve(s, r))
+        return true
+    }
+
+    fun encodeG1(s: Arena, p: Int): ByteArray {
+        val out = ByteArray(128)
+        val t = s.take(24)
+        if (g1.toAffine(s, t, p)) {
+            fp.write(s, t, out, 0, 64)
+            fp.write(s, t + 12, out, 64, 64)
+        }
+        return out
+    }
+
+    fun encodeG2(s: Arena, p: Int): ByteArray {
+        val out = ByteArray(256)
+        val t = s.take(48)
+        if (g2.toAffine(s, t, p)) for (i in 0..3) fp.write(s, t + 12 * i, out, 64 * i, 64)
+        return out
+    }
+
+    fun g1Add(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val a = s.take(24)
+        val b = s.take(24)
+        val p = s.take(36)
+        val first = readG1(s, a, input, 0)
+        val second = readG1(s, b, input, 128)
+        if (first) g1.fromAffine(s, p, a) else g1.setInfinity(s, p)
+        if (second) g1.addMixed(s, p, p, b)
+        return encodeG1(s, p)
+    }
+
+    fun g1Msm(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val a = s.take(24)
+        val k = s.take(8)
+        val p = s.take(36)
+        val sum = s.take(36)
+        g1.setInfinity(s, sum)
+        for (at in input.indices step 160) {
+            if (!readG1(s, a, input, at)) continue
+            require(inG1(s, a))
+            readScalar(s, k, input, at + 128)
+            g1.fromAffine(s, p, a)
+            g1.mul(s, p, p, k, 8)
+            g1.add(s, sum, sum, p)
+        }
+        return encodeG1(s, sum)
+    }
+
+    fun g2Add(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val a = s.take(48)
+        val b = s.take(48)
+        val p = s.take(72)
+        val first = readG2(s, a, input, 0)
+        val second = readG2(s, b, input, 256)
+        if (first) g2.fromAffine(s, p, a) else g2.setInfinity(s, p)
+        if (second) g2.addMixed(s, p, p, b)
+        return encodeG2(s, p)
+    }
+
+    fun g2Msm(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val a = s.take(48)
+        val k = s.take(8)
+        val p = s.take(72)
+        val sum = s.take(72)
+        g2.setInfinity(s, sum)
+        for (at in input.indices step 288) {
+            if (!readG2(s, a, input, at)) continue
+            require(pairing.inG2(s, a))
+            readScalar(s, k, input, at + 256)
+            g2.fromAffine(s, p, a)
+            g2.mul(s, p, p, k, 8)
+            g2.add(s, sum, sum, p)
+        }
+        return encodeG2(s, sum)
+    }
+
+    /** A 256-bit big-endian scalar as eight raw limbs. */
+    fun readScalar(s: Arena, r: Int, input: ByteArray, at: Int) {
+        val m = s.m
+        for (i in 0 until 8) {
+            val base = at + 28 - 4 * i
+            m[r + i] = ((input[base].toLong() and 255L) shl 24) or ((input[base + 1].toLong() and 255L) shl 16) or
+                ((input[base + 2].toLong() and 255L) shl 8) or (input[base + 3].toLong() and 255L)
+        }
+    }
+
+    fun pairing(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val count = input.size / 384
+        s.reserve(count * pairing.pairSize + 12288)
+        val pairs = s.take(count * pairing.pairSize)
+        var used = 0
+        for (i in 0 until count) {
+            val pair = pairs + used * pairing.pairSize
+            val first = readG1(s, pair, input, i * 384)
+            val second = readG2(s, pair + 24, input, i * 384 + 128)
+            if (first) require(inG1(s, pair))
+            if (second) require(pairing.inG2(s, pair + 24))
+            if (first && second) used++
+        }
+        return booleanWord(pairing.check(s, pairs, used))
+    }
 }

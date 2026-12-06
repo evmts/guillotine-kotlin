@@ -2,135 +2,236 @@ package evm
 
 // RFC 9380, sections 6.6.2 and 8.8, appendices E.2 and E.3.
 // Coefficients in ascending powers; monic denominator polynomials include the leading one.
+// Fp2 coefficients list the real part first.
 internal object BlsMap {
-    private val c = PairingCurves.bls
-    private fun fp(a: String, b: String = "0") = Fp2(hexInt(a), hexInt(b))
-    private val g1k1 = arrayOf(
-        fp("11a05f2b1e833340b809101dd99815856b303e88a2d7005ff2627b56cdb4e2c85610c2d5f2e62d6eaeac1662734649b7"),
-        fp("17294ed3e943ab2f0588bab22147a81c7c17e75b2f6a8417f565e33c70d1e86b4838f2a6f318c356e834eef1b3cb83bb"),
-        fp("d54005db97678ec1d1048c5d10a9a1bce032473295983e56878e501ec68e25c958c3e3d2a09729fe0179f9dac9edcb0"),
-        fp("1778e7166fcc6db74e0609d307e55412d7f5e4656a8dbf25f1b33289f1b330835336e25ce3107193c5b388641d9b6861"),
-        fp("e99726a3199f4436642b4b3e4118e5499db995a1257fb3f086eeb65982fac18985a286f301e77c451154ce9ac8895d9"),
-        fp("1630c3250d7313ff01d1201bf7a74ab5db3cb17dd952799b9ed3ab9097e68f90a0870d2dcae73d19cd13c1c66f652983"),
-        fp("d6ed6553fe44d296a3726c38ae652bfb11586264f0f8ce19008e218f9c86b2a8da25128c1052ecaddd7f225a139ed84"),
-        fp("17b81e7701abdbe2e8743884d1117e53356de5ab275b4db1a682c62ef0f2753339b7c8f8c8f475af9ccb5618e3f0c88e"),
-        fp("80d3cf1f9a78fc47b90b33563be990dc43b756ce79f5574a2c596c928c5d1de4fa295f296b74e956d71986a8497e317"),
-        fp("169b1f8e1bcfa7c42e0c37515d138f22dd2ecb803a0c5c99676314baf4bb1b7fa3190b2edc0327797f241067be390c9e"),
-        fp("10321da079ce07e272d8ec09d2565b0dfa7dccdde6787f96d50af36003b14866f69b771f8c285decca67df3f1605fb7b"),
-        fp("6e08c248e260e70bd1e962381edee3d31d79d7e22c837bc23c0bf1bc24c6b68c24b1b80b64d391fa9c8ba2e8ba2d229"))
-    private val g1k2 = arrayOf(
-        fp("8ca8d548cff19ae18b2e62f4bd3fa6f01d5ef4ba35b48ba9c9588617fc8ac62b558d681be343df8993cf9fa40d21b1c"),
-        fp("12561a5deb559c4348b4711298e536367041e8ca0cf0800c0126c2588c48bf5713daa8846cb026e9e5c8276ec82b3bff"),
-        fp("b2962fe57a3225e8137e629bff2991f6f89416f5a718cd1fca64e00b11aceacd6a3d0967c94fedcfcc239ba5cb83e19"),
-        fp("3425581a58ae2fec83aafef7c40eb545b08243f16b1655154cca8abc28d6fd04976d5243eecf5c4130de8938dc62cd8"),
-        fp("13a8e162022914a80a6f1d5f43e7a07dffdfc759a12062bb8d6b44e833b306da9bd29ba81f35781d539d395b3532a21e"),
-        fp("e7355f8e4e667b955390f7f0506c6e9395735e9ce9cad4d0a43bcef24b8982f7400d24bc4228f11c02df9a29f6304a5"),
-        fp("772caacf16936190f3e0c63e0596721570f5799af53a1894e2e073062aede9cea73b3538f0de06cec2574496ee84a3a"),
-        fp("14a7ac2a9d64a8b230b3f5b074cf01996e7f63c21bca68a81996e1cdf9822c580fa5b9489d11e2d311f7d99bbdcc5a5e"),
-        fp("a10ecf6ada54f825e920b3dafc7a3cce07f8d1d7161366b74100da67f39883503826692abba43704776ec3a79a1d641"),
-        fp("95fc13ab9e92ad4476d6e3eb3a56680f682b4ee96f7d03776df533978f31c1593174e4b4b7865002d6384d168ecdd0a"),
-        c.one)
-    private val g1k3 = arrayOf(
-        fp("90d97c81ba24ee0259d1f094980dcfa11ad138e48a869522b52af6c956543d3cd0c7aee9b3ba3c2be9845719707bb33"),
-        fp("134996a104ee5811d51036d776fb46831223e96c254f383d0f906343eb67ad34d6c56711962fa8bfe097e75a2e41c696"),
-        fp("cc786baa966e66f4a384c86a3b49942552e2d658a31ce2c344be4b91400da7d26d521628b00523b8dfe240c72de1f6"),
-        fp("1f86376e8981c217898751ad8746757d42aa7b90eeb791c09e4a3ec03251cf9de405aba9ec61deca6355c77b0e5f4cb"),
-        fp("8cc03fdefe0ff135caf4fe2a21529c4195536fbe3ce50b879833fd221351adc2ee7f8dc099040a841b6daecf2e8fedb"),
-        fp("16603fca40634b6a2211e11db8f0a6a074a7d0d4afadb7bd76505c3d3ad5544e203f6326c95a807299b23ab13633a5f0"),
-        fp("4ab0b9bcfac1bbcb2c977d027796b3ce75bb8ca2be184cb5231413c4d634f3747a87ac2460f415ec961f8855fe9d6f2"),
-        fp("987c8d5333ab86fde9926bd2ca6c674170a05bfe3bdd81ffd038da6c26c842642f64550fedfe935a15e4ca31870fb29"),
-        fp("9fc4018bd96684be88c9e221e4da1bb8f3abd16679dc26c1e8b6e6a1f20cabe69d65201c78607a360370e577bdba587"),
-        fp("e1bba7a1186bdb5223abde7ada14a23c42a0ca7915af6fe06985e7ed1e4d43b9b3f7055dd4eba6f2bafaaebca731c30"),
-        fp("19713e47937cd1be0dfd0b8f1d43fb93cd2fcbcb6caf493fd1183e416389e61031bf3a5cce3fbafce813711ad011c132"),
-        fp("18b46a908f36f6deb918c143fed2edcc523559b8aaf0c2462e6bfe7f911f643249d9cdf41b44d606ce07c8a4d0074d8e"),
-        fp("b182cac101b9399d155096004f53f447aa7b12a3426b08ec02710e807b4633f06c851c1919211f20d4c04f00b971ef8"),
-        fp("245a394ad1eca9b72fc00ae7be315dc757b3b080d4c158013e6632d3c40659cc6cf90ad1c232a6442d9d3f5db980133"),
-        fp("5c129645e44cf1102a159f748c4a3fc5e673d81d7e86568d9ab0f5d396a7ce46ba1049b6579afb7866b1e715475224b"),
-        fp("15e6be4e990f03ce4ea50b3b42df2eb5cb181d8f84965a3957add4fa95af01b2b665027efec01c7704b456be69c8b604"))
-    private val g1k4 = arrayOf(
-        fp("16112c4c3a9c98b252181140fad0eae9601a6de578980be6eec3232b5be72e7a07f3688ef60c206d01479253b03663c1"),
-        fp("1962d75c2381201e1a0cbd6c43c348b885c84ff731c4d59ca4a10356f453e01f78a4260763529e3532f6102c2e49a03d"),
-        fp("58df3306640da276faaae7d6e8eb15778c4855551ae7f310c35a5dd279cd2eca6757cd636f96f891e2538b53dbf67f2"),
-        fp("16b7d288798e5395f20d23bf89edb4d1d115c5dbddbcd30e123da489e726af41727364f2c28297ada8d26d98445f5416"),
-        fp("be0e079545f43e4b00cc912f8228ddcc6d19c9f0f69bbb0542eda0fc9dec916a20b15dc0fd2ededda39142311a5001d"),
-        fp("8d9e5297186db2d9fb266eaac783182b70152c65550d881c5ecd87b6f0f5a6449f38db9dfa9cce202c6477faaf9b7ac"),
-        fp("166007c08a99db2fc3ba8734ace9824b5eecfdfa8d0cf8ef5dd365bc400a0051d5fa9c01a58b1fb93d1a1399126a775c"),
-        fp("16a3ef08be3ea7ea03bcddfabba6ff6ee5a4375efa1f4fd7feb34fd206357132b920f5b00801dee460ee415a15812ed9"),
-        fp("1866c8ed336c61231a1be54fd1d74cc4f9fb0ce4c6af5920abc5750c4bf39b4852cfe2f7bb9248836b233d9d55535d4a"),
-        fp("167a55cda70a6e1cea820597d94a84903216f763e13d87bb5308592e7ea7d4fbc7385ea3d529b35e346ef48bb8913f55"),
-        fp("4d2f259eea405bd48f010a01ad2911d9c6dd039bb61a6290e591b36e636a5c871a5c29f4f83060400f8b49cba8f6aa8"),
-        fp("accbb67481d033ff5852c1e48c50c477f94ff8aefce42d28c0f9a88cea7913516f968986f7ebbea9684b529e2561092"),
-        fp("ad6b9514c767fe3c3613144b45f1496543346d98adf02267d5ceef9a00d9b8693000763e3b90ac11e99b138573345cc"),
-        fp("2660400eb2e4f3b628bdd0d53cd76f2bf565b94e72927c1cb748df27942480e420517bd8714cc80d1fadc1326ed06f7"),
-        fp("e0fa1d816ddc03e6b24255e0d7819c171c40f65e273b853324efcd6356caa205ca2f570f13497804415473a1d634b8f"),
-        c.one)
-    private val g2k1 = arrayOf(
-        fp("5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97d6","5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97d6"),
-        fp("0","11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71a"),
-        fp("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71e","8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38d"),
-        fp("171d6541fa38ccfaed6dea691f5fb614cb14b4e7f4e810aa22d6108f142b85757098e38d0f671c7188e2aaaaaaaa5ed1","0"))
-    private val g2k2 = arrayOf(
-        fp("0","1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa63"),
-        fp("c","1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa9f"),
-        c.one)
-    private val g2k3 = arrayOf(
-        fp("1530477c7ab4113b59a4c18b076d11930f7da5d4a07f649bf54439d87d27e500fc8c25ebf8c92f6812cfc71c71c6d706","1530477c7ab4113b59a4c18b076d11930f7da5d4a07f649bf54439d87d27e500fc8c25ebf8c92f6812cfc71c71c6d706"),
-        fp("0","5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97be"),
-        fp("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71c","8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38f"),
-        fp("124c9ad43b6cf79bfbf7043de3811ad0761b0f37a1e26286b0e977c69aa274524e79097a56dc4bd9e1b371c71c718b10","0"))
-    private val g2k4 = arrayOf(
-        fp("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa8fb","1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa8fb"),
-        fp("0","1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa9d3"),
-        fp("12","1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa99"),
-        c.one)
-    private val g1A = fp("144698a3b8e9433d693a02c96d4982b0ea985383ee66a8d8e8981aefd881ac98936f8da0e0f97f5cf428082d584c1d")
-    private val g1B = fp("12e2908d11688030018b12e8753eee3b2016c1f0f24f4070a0b9c14fcef35ef55a23215a316ceaa5d1cc48e98e172be0")
-    private val g1H = hexInt("d201000000010001")
-    private val g2H = hexInt("bc69f08f2ee75b3584c6a0ea91b352888e2a8e9145ad7689986ff031508ffe1329c2f178731db956d82bf015d1212b02ec0ec69d7477c1ae954cbc06689f6a359894c0adebbf6b4e8020005aaa95551")
-
-    private fun poly(k: Array<Fp2>, x: Fp2): Fp2 {
-        var y = k.last()
-        for (i in k.size - 2 downTo 0) y = c.add(c.mul(y,x), k[i])
-        return y
+    private val c = Bls12
+    private val fp = c.fp
+    private val f2 = c.f2
+    private fun table(vararg hex: String): LongArray {
+        val out = LongArray(hex.size * 12)
+        for (i in hex.indices) System.arraycopy(fp.constant(hexInt(hex[i])), 0, out, i * 12, 12)
+        return out
     }
+    private val g1k1 = table(
+        "11a05f2b1e833340b809101dd99815856b303e88a2d7005ff2627b56cdb4e2c85610c2d5f2e62d6eaeac1662734649b7",
+        "17294ed3e943ab2f0588bab22147a81c7c17e75b2f6a8417f565e33c70d1e86b4838f2a6f318c356e834eef1b3cb83bb",
+        "d54005db97678ec1d1048c5d10a9a1bce032473295983e56878e501ec68e25c958c3e3d2a09729fe0179f9dac9edcb0",
+        "1778e7166fcc6db74e0609d307e55412d7f5e4656a8dbf25f1b33289f1b330835336e25ce3107193c5b388641d9b6861",
+        "e99726a3199f4436642b4b3e4118e5499db995a1257fb3f086eeb65982fac18985a286f301e77c451154ce9ac8895d9",
+        "1630c3250d7313ff01d1201bf7a74ab5db3cb17dd952799b9ed3ab9097e68f90a0870d2dcae73d19cd13c1c66f652983",
+        "d6ed6553fe44d296a3726c38ae652bfb11586264f0f8ce19008e218f9c86b2a8da25128c1052ecaddd7f225a139ed84",
+        "17b81e7701abdbe2e8743884d1117e53356de5ab275b4db1a682c62ef0f2753339b7c8f8c8f475af9ccb5618e3f0c88e",
+        "80d3cf1f9a78fc47b90b33563be990dc43b756ce79f5574a2c596c928c5d1de4fa295f296b74e956d71986a8497e317",
+        "169b1f8e1bcfa7c42e0c37515d138f22dd2ecb803a0c5c99676314baf4bb1b7fa3190b2edc0327797f241067be390c9e",
+        "10321da079ce07e272d8ec09d2565b0dfa7dccdde6787f96d50af36003b14866f69b771f8c285decca67df3f1605fb7b",
+        "6e08c248e260e70bd1e962381edee3d31d79d7e22c837bc23c0bf1bc24c6b68c24b1b80b64d391fa9c8ba2e8ba2d229")
+    private val g1k2 = table(
+        "8ca8d548cff19ae18b2e62f4bd3fa6f01d5ef4ba35b48ba9c9588617fc8ac62b558d681be343df8993cf9fa40d21b1c",
+        "12561a5deb559c4348b4711298e536367041e8ca0cf0800c0126c2588c48bf5713daa8846cb026e9e5c8276ec82b3bff",
+        "b2962fe57a3225e8137e629bff2991f6f89416f5a718cd1fca64e00b11aceacd6a3d0967c94fedcfcc239ba5cb83e19",
+        "3425581a58ae2fec83aafef7c40eb545b08243f16b1655154cca8abc28d6fd04976d5243eecf5c4130de8938dc62cd8",
+        "13a8e162022914a80a6f1d5f43e7a07dffdfc759a12062bb8d6b44e833b306da9bd29ba81f35781d539d395b3532a21e",
+        "e7355f8e4e667b955390f7f0506c6e9395735e9ce9cad4d0a43bcef24b8982f7400d24bc4228f11c02df9a29f6304a5",
+        "772caacf16936190f3e0c63e0596721570f5799af53a1894e2e073062aede9cea73b3538f0de06cec2574496ee84a3a",
+        "14a7ac2a9d64a8b230b3f5b074cf01996e7f63c21bca68a81996e1cdf9822c580fa5b9489d11e2d311f7d99bbdcc5a5e",
+        "a10ecf6ada54f825e920b3dafc7a3cce07f8d1d7161366b74100da67f39883503826692abba43704776ec3a79a1d641",
+        "95fc13ab9e92ad4476d6e3eb3a56680f682b4ee96f7d03776df533978f31c1593174e4b4b7865002d6384d168ecdd0a",
+        "1")
+    private val g1k3 = table(
+        "90d97c81ba24ee0259d1f094980dcfa11ad138e48a869522b52af6c956543d3cd0c7aee9b3ba3c2be9845719707bb33",
+        "134996a104ee5811d51036d776fb46831223e96c254f383d0f906343eb67ad34d6c56711962fa8bfe097e75a2e41c696",
+        "cc786baa966e66f4a384c86a3b49942552e2d658a31ce2c344be4b91400da7d26d521628b00523b8dfe240c72de1f6",
+        "1f86376e8981c217898751ad8746757d42aa7b90eeb791c09e4a3ec03251cf9de405aba9ec61deca6355c77b0e5f4cb",
+        "8cc03fdefe0ff135caf4fe2a21529c4195536fbe3ce50b879833fd221351adc2ee7f8dc099040a841b6daecf2e8fedb",
+        "16603fca40634b6a2211e11db8f0a6a074a7d0d4afadb7bd76505c3d3ad5544e203f6326c95a807299b23ab13633a5f0",
+        "4ab0b9bcfac1bbcb2c977d027796b3ce75bb8ca2be184cb5231413c4d634f3747a87ac2460f415ec961f8855fe9d6f2",
+        "987c8d5333ab86fde9926bd2ca6c674170a05bfe3bdd81ffd038da6c26c842642f64550fedfe935a15e4ca31870fb29",
+        "9fc4018bd96684be88c9e221e4da1bb8f3abd16679dc26c1e8b6e6a1f20cabe69d65201c78607a360370e577bdba587",
+        "e1bba7a1186bdb5223abde7ada14a23c42a0ca7915af6fe06985e7ed1e4d43b9b3f7055dd4eba6f2bafaaebca731c30",
+        "19713e47937cd1be0dfd0b8f1d43fb93cd2fcbcb6caf493fd1183e416389e61031bf3a5cce3fbafce813711ad011c132",
+        "18b46a908f36f6deb918c143fed2edcc523559b8aaf0c2462e6bfe7f911f643249d9cdf41b44d606ce07c8a4d0074d8e",
+        "b182cac101b9399d155096004f53f447aa7b12a3426b08ec02710e807b4633f06c851c1919211f20d4c04f00b971ef8",
+        "245a394ad1eca9b72fc00ae7be315dc757b3b080d4c158013e6632d3c40659cc6cf90ad1c232a6442d9d3f5db980133",
+        "5c129645e44cf1102a159f748c4a3fc5e673d81d7e86568d9ab0f5d396a7ce46ba1049b6579afb7866b1e715475224b",
+        "15e6be4e990f03ce4ea50b3b42df2eb5cb181d8f84965a3957add4fa95af01b2b665027efec01c7704b456be69c8b604")
+    private val g1k4 = table(
+        "16112c4c3a9c98b252181140fad0eae9601a6de578980be6eec3232b5be72e7a07f3688ef60c206d01479253b03663c1",
+        "1962d75c2381201e1a0cbd6c43c348b885c84ff731c4d59ca4a10356f453e01f78a4260763529e3532f6102c2e49a03d",
+        "58df3306640da276faaae7d6e8eb15778c4855551ae7f310c35a5dd279cd2eca6757cd636f96f891e2538b53dbf67f2",
+        "16b7d288798e5395f20d23bf89edb4d1d115c5dbddbcd30e123da489e726af41727364f2c28297ada8d26d98445f5416",
+        "be0e079545f43e4b00cc912f8228ddcc6d19c9f0f69bbb0542eda0fc9dec916a20b15dc0fd2ededda39142311a5001d",
+        "8d9e5297186db2d9fb266eaac783182b70152c65550d881c5ecd87b6f0f5a6449f38db9dfa9cce202c6477faaf9b7ac",
+        "166007c08a99db2fc3ba8734ace9824b5eecfdfa8d0cf8ef5dd365bc400a0051d5fa9c01a58b1fb93d1a1399126a775c",
+        "16a3ef08be3ea7ea03bcddfabba6ff6ee5a4375efa1f4fd7feb34fd206357132b920f5b00801dee460ee415a15812ed9",
+        "1866c8ed336c61231a1be54fd1d74cc4f9fb0ce4c6af5920abc5750c4bf39b4852cfe2f7bb9248836b233d9d55535d4a",
+        "167a55cda70a6e1cea820597d94a84903216f763e13d87bb5308592e7ea7d4fbc7385ea3d529b35e346ef48bb8913f55",
+        "4d2f259eea405bd48f010a01ad2911d9c6dd039bb61a6290e591b36e636a5c871a5c29f4f83060400f8b49cba8f6aa8",
+        "accbb67481d033ff5852c1e48c50c477f94ff8aefce42d28c0f9a88cea7913516f968986f7ebbea9684b529e2561092",
+        "ad6b9514c767fe3c3613144b45f1496543346d98adf02267d5ceef9a00d9b8693000763e3b90ac11e99b138573345cc",
+        "2660400eb2e4f3b628bdd0d53cd76f2bf565b94e72927c1cb748df27942480e420517bd8714cc80d1fadc1326ed06f7",
+        "e0fa1d816ddc03e6b24255e0d7819c171c40f65e273b853324efcd6356caa205ca2f570f13497804415473a1d634b8f",
+        "1")
+    private val g2k1 = table(
+        "5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97d6", "5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97d6",
+        "0", "11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71a",
+        "11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71e", "8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38d",
+        "171d6541fa38ccfaed6dea691f5fb614cb14b4e7f4e810aa22d6108f142b85757098e38d0f671c7188e2aaaaaaaa5ed1", "0")
+    private val g2k2 = table(
+        "0", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa63",
+        "c", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa9f",
+        "1", "0")
+    private val g2k3 = table(
+        "1530477c7ab4113b59a4c18b076d11930f7da5d4a07f649bf54439d87d27e500fc8c25ebf8c92f6812cfc71c71c6d706", "1530477c7ab4113b59a4c18b076d11930f7da5d4a07f649bf54439d87d27e500fc8c25ebf8c92f6812cfc71c71c6d706",
+        "0", "5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97be",
+        "11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71c", "8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38f",
+        "124c9ad43b6cf79bfbf7043de3811ad0761b0f37a1e26286b0e977c69aa274524e79097a56dc4bd9e1b371c71c718b10", "0")
+    private val g2k4 = table(
+        "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa8fb", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa8fb",
+        "0", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa9d3",
+        "12", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa99",
+        "1", "0")
+    private val g1A = table("144698a3b8e9433d693a02c96d4982b0ea985383ee66a8d8e8981aefd881ac98936f8da0e0f97f5cf428082d584c1d")
+    private val g1B = table("12e2908d11688030018b12e8753eee3b2016c1f0f24f4070a0b9c14fcef35ef55a23215a316ceaa5d1cc48e98e172be0")
+    private val g1Z = table("b")
+    private val g1H = scalarLimbs(hexInt("d201000000010001"))
+    private val g2A = table("0", "f0")
+    private val g2B = table("3f4", "3f4")
+    private val g2Z = f2.constant(fp.modulus.subtract(TWO), fp.modulus.subtract(ONE))
 
-    private fun sign(x: Fp2) = if (x.a == ZERO) x.b.testBit(0) else x.a.testBit(0)
-
-    private fun swu(u: Fp2, a: Fp2, b: Fp2, z: Fp2, g1: Boolean): TwistPoint {
-        val t = c.mul(z, c.mul(u,u))
-        val den = c.add(c.mul(t,t),t)
-        val xNum = c.mul(b,c.add(den,c.one))
-        val xDen = c.mul(a, if (den == c.zero) z else c.neg(den))
-        var x = c.mul(xNum,c.inv(xDen))
-        fun root(): Fp2? {
-            val y = c.sqrt(c.add(c.mul(c.add(c.mul(x,x),a),x),b))
-            return if (g1 && y?.b != ZERO) null else y
+    private fun poly(s: Arena, f: Field, r: Int, k: LongArray, x: Int) {
+        val w = f.w
+        val t = s.take(2 * w)
+        f.load(s, t, k, k.size - w)
+        for (i in k.size / w - 2 downTo 0) {
+            f.mul(s, t, t, x)
+            f.load(s, t + w, k, i * w)
+            f.add(s, t, t, t + w)
         }
-        var y = root()
-        if (y == null) {
-            x = c.mul(x,t)
-            y = checkNotNull(root())
+        f.copy(s, r, t)
+        s.sp = t
+    }
+
+    /** Simplified SWU onto the isogenous curve y^2 = x^3 + ax + b. Writes affine (x, y). */
+    private fun swu(s: Arena, f: Field, r: Int, u: Int, a: LongArray, b: LongArray, z: LongArray) {
+        val w = f.w
+        val t = s.take(6 * w)
+        val tv = t
+        val den = t + w
+        val x = t + 2 * w
+        val y = t + 3 * w
+        val ka = t + 4 * w
+        val kb = t + 5 * w
+        f.load(s, ka, a)
+        f.load(s, kb, b)
+        f.sqr(s, tv, u)
+        f.load(s, den, z)
+        f.mul(s, tv, tv, den)
+        f.sqr(s, den, tv)
+        f.add(s, den, den, tv)
+        f.one(s, x)
+        f.add(s, x, x, den)
+        f.mul(s, x, x, kb)
+        if (f.isZero(s, den)) f.load(s, den, z) else f.neg(s, den, den)
+        f.mul(s, den, den, ka)
+        f.inv(s, den, den)
+        f.mul(s, x, x, den)
+        if (!rootOf(s, f, y, x, ka, kb, den)) {
+            f.mul(s, x, x, tv)
+            check(rootOf(s, f, y, x, ka, kb, den))
         }
-        return TwistPoint(x, if (sign(y) == sign(u)) y else c.neg(y))
+        if (f.sgn0(s, y) != f.sgn0(s, u)) f.neg(s, y, y)
+        f.copy(s, r, x)
+        f.copy(s, r + w, y)
+        s.sp = t
     }
 
-    private fun iso(q: TwistPoint, xn: Array<Fp2>, xd: Array<Fp2>, yn: Array<Fp2>, yd: Array<Fp2>): TwistPoint? {
-        val xDen = poly(xd,q.x)
-        val yDen = poly(yd,q.x)
-        if (xDen == c.zero || yDen == c.zero) return null
-        val inverse = c.inv(c.mul(xDen,yDen))
-        return TwistPoint(c.mul(c.mul(poly(xn,q.x),yDen),inverse),
-            c.mul(c.mul(c.mul(q.y,poly(yn,q.x)),xDen),inverse))
+    private fun rootOf(s: Arena, f: Field, y: Int, x: Int, a: Int, b: Int, scratch: Int): Boolean {
+        f.sqr(s, scratch, x)
+        f.add(s, scratch, scratch, a)
+        f.mul(s, scratch, scratch, x)
+        f.add(s, scratch, scratch, b)
+        return f.sqrt(s, y, scratch)
     }
 
-    fun g1(u: Fp2): Affine? {
-        val q = swu(u,g1A,g1B,fp("b"),true)
-        val r = iso(q,g1k1,g1k2,g1k3,g1k4) ?: return null
-        return c.base.mul(Affine(r.x.a,r.y.a),g1H)
+    /** Applies the isogeny in place. False when the image is the point at infinity. */
+    private fun iso(s: Arena, f: Field, q: Int, xn: LongArray, xd: LongArray, yn: LongArray, yd: LongArray): Boolean {
+        val w = f.w
+        val t = s.take(4 * w)
+        val xDen = t
+        val yDen = t + w
+        val inverse = t + 2 * w
+        val num = t + 3 * w
+        poly(s, f, xDen, xd, q)
+        poly(s, f, yDen, yd, q)
+        val finite = !(f.isZero(s, xDen) || f.isZero(s, yDen))
+        if (finite) {
+            f.mul(s, inverse, xDen, yDen)
+            f.inv(s, inverse, inverse)
+            poly(s, f, num, yn, q)
+            f.mul(s, num, num, q + w)
+            f.mul(s, num, num, xDen)
+            f.mul(s, q + w, num, inverse)
+            poly(s, f, num, xn, q)
+            f.mul(s, num, num, yDen)
+            f.mul(s, q, num, inverse)
+        }
+        s.sp = t
+        return finite
     }
 
-    fun g2(u: Fp2): TwistPoint? {
-        val q = swu(u,fp("0","f0"),fp("3f4","3f4"),c.neg(fp("2","1")),false)
-        return c.multiply(iso(q,g2k1,g2k2,g2k3,g2k4),g2H)
+    fun g1(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val u = s.take(12)
+        val q = s.take(24)
+        val p = s.take(36)
+        c.readField(s, u, input, 0)
+        swu(s, fp, q, u, g1A, g1B, g1Z)
+        if (iso(s, fp, q, g1k1, g1k2, g1k3, g1k4)) {
+            c.g1.fromAffine(s, p, q)
+            c.g1.mulConst(s, p, p, g1H)
+        } else c.g1.setInfinity(s, p)
+        return c.encodeG1(s, p)
+    }
+
+    fun g2(input: ByteArray): ByteArray {
+        val s = Arena.get()
+        val u = s.take(24)
+        val q = s.take(48)
+        val p = s.take(72)
+        c.readField(s, u, input, 0)
+        c.readField(s, u + 12, input, 64)
+        swu(s, f2, q, u, g2A, g2B, g2Z)
+        if (iso(s, f2, q, g2k1, g2k2, g2k3, g2k4)) {
+            c.g2.fromAffine(s, p, q)
+            clearCofactor(s, p)
+        } else c.g2.setInfinity(s, p)
+        return c.encodeG2(s, p)
+    }
+
+    /** Budroni-Pintore: [x^2 - x - 1]P + [x - 1]psi(P) + psi^2([2]P), the RFC 9380 h_eff. */
+    private fun clearCofactor(s: Arena, p: Int) {
+        val g = c.g2
+        val t = s.take(4 * g.size)
+        val t1 = t
+        val t2 = t + g.size
+        val t3 = t + 2 * g.size
+        val scratch = t + 3 * g.size
+        g.mulConst(s, t1, p, c.seedLimbs)
+        g.negate(s, t1, t1)
+        c.pairing.psiJacobian(s, t2, p)
+        g.dbl(s, t3, p)
+        c.pairing.psiJacobian(s, t3, t3)
+        c.pairing.psiJacobian(s, t3, t3)
+        g.negate(s, scratch, t2)
+        g.add(s, t3, t3, scratch)
+        g.add(s, t2, t1, t2)
+        g.mulConst(s, t2, t2, c.seedLimbs)
+        g.negate(s, t2, t2)
+        g.add(s, t3, t3, t2)
+        g.negate(s, scratch, t1)
+        g.add(s, t3, t3, scratch)
+        g.negate(s, scratch, p)
+        g.add(s, p, t3, scratch)
+        s.sp = t
     }
 }

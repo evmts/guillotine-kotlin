@@ -46,7 +46,7 @@ object Precompiles {
         if (cost > gas) return failure
         val out = try {
             when (id) {
-                1 -> Signatures.recover(input,Keccak())
+                1 -> Signatures.recover(input)
                 2 -> MessageDigest.getInstance("SHA-256").digest(input)
                 3 -> PrecompileHashes.ripemd160(input)
                 4 -> input.copyOf()
@@ -104,60 +104,20 @@ object Precompiles {
         return PrecompileResult(true,gas-cost.toLong(),out)
     }
 
-    private fun bn254(id: Int, input: ByteArray): ByteArray {
-        val c = PairingCurves.bn
-        return when (id) {
-            6 -> c.base.encode(c.base.add(c.base.read(input,0,32),c.base.read(input,64,32)),32)
-            7 -> c.base.encode(c.base.mul(c.base.read(input,0,32),readUnsigned(input,64,32)),32)
-            else -> {
-                val pairs = ArrayList<Pair<Affine?,TwistPoint?>>(input.size / 192)
-                for (i in input.indices step 192) {
-                    val g = c.base.read(input,i,32)
-                    val q = c.read2(input,i+64,32,true)
-                    require(c.multiply(q,c.base.r) == null)
-                    pairs.add(Pair(g,q))
-                }
-                booleanWord(c.pairingCheck(pairs))
-            }
-        }
+    private fun bn254(id: Int, input: ByteArray): ByteArray = when (id) {
+        6 -> Bn254.add(input)
+        7 -> Bn254.mul(input)
+        else -> Bn254.pairing(input)
     }
 
-    private fun bls(id: Int, input: ByteArray): ByteArray {
-        val c = PairingCurves.bls
-        return when (id) {
-            11 -> c.base.encode(c.base.add(c.base.read(input,0,64),c.base.read(input,128,64)),64)
-            12 -> {
-                var sum: Affine? = null
-                for (i in input.indices step 160) {
-                    val g = c.base.read(input,i,64)
-                    require(c.base.mul(g,c.base.r) == null)
-                    sum = c.base.add(sum,c.base.mul(g,readUnsigned(input,i+128,32)))
-                }
-                c.base.encode(sum,64)
-            }
-            13 -> c.encode2(c.addPoint(c.read2(input,0,64,false),c.read2(input,256,64,false)))
-            14 -> {
-                var sum: TwistPoint? = null
-                for (i in input.indices step 288) {
-                    val q = c.read2(input,i,64,false)
-                    require(c.multiply(q,c.base.r) == null)
-                    sum = c.addPoint(sum,c.multiply(q,readUnsigned(input,i+256,32)))
-                }
-                c.encode2(sum)
-            }
-            15 -> {
-                val pairs = ArrayList<Pair<Affine?,TwistPoint?>>(input.size / 384)
-                for (i in input.indices step 384) {
-                    val g = c.base.read(input,i,64)
-                    val q = c.read2(input,i+128,64,false)
-                    require(c.base.mul(g,c.base.r) == null && c.multiply(q,c.base.r) == null)
-                    pairs.add(Pair(g,q))
-                }
-                booleanWord(c.pairingCheck(pairs))
-            }
-            16 -> c.base.encode(BlsMap.g1(Fp2(c.field(input,0,64),ZERO)),64)
-            else -> c.encode2(BlsMap.g2(c.field2(input,0,64,false)))
-        }
+    private fun bls(id: Int, input: ByteArray): ByteArray = when (id) {
+        11 -> Bls12.g1Add(input)
+        12 -> Bls12.g1Msm(input)
+        13 -> Bls12.g2Add(input)
+        14 -> Bls12.g2Msm(input)
+        15 -> Bls12.pairing(input)
+        16 -> BlsMap.g1(input)
+        else -> BlsMap.g2(input)
     }
 
     private fun msmGas(k: Int, price: Int, table: IntArray): Long =

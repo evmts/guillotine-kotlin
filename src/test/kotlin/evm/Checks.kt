@@ -7,6 +7,7 @@ fun main() {
     VmChecks.run()
     stateChecks()
     precompileVectorChecks()
+    CryptoChecks.run()
     check(Trie.root(emptyList()).hex()=="0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421")
     check(hashBytes(Rlp.list(emptyList())).hex()=="0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347")
     val w=World(Fork.OSAKA,Block(ONE,ZERO,ZERO,ZERO,ZERO,BigInteger.valueOf(30000000),ONE),-1)
