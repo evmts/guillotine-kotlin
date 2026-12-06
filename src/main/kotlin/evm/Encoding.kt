@@ -32,16 +32,24 @@ internal fun BigInteger.fixed(n: Int): ByteArray {
     return ByteArray(n).also { src.copyInto(it,n-src.size) }
 }
 internal fun LongArray.wordBytes(i: Int) = ByteArray(32) { (this[i+3-it/8] ushr (56-8*(it%8))).toByte() }
-internal fun LongArray.num(i: Int) = BigInteger(1,wordBytes(i))
+internal fun LongArray.num(i: Int): BigInteger {
+    if (this[i+1] or this[i+2] or this[i+3] == 0L && this[i] >= 0) return BigInteger.valueOf(this[i])
+    return BigInteger(1,wordBytes(i))
+}
 internal fun LongArray.putNum(i: Int, v: BigInteger) {
+    if (v.bitLength() < 64 && v.signum() >= 0) {
+        this[i] = v.toLong()
+        this[i+1] = 0; this[i+2] = 0; this[i+3] = 0
+        return
+    }
     var n = v
     for (j in 0..3) { this[i+j] = n.toLong(); n = n.shiftRight(64) }
 }
-internal fun hashBytes(b: ByteArray): ByteArray {
-    val w = LongArray(4)
-    Keccak().hash(b,0,b.size,w,0)
-    return w.wordBytes(0)
+private val encodingKeccak = object : ThreadLocal<Keccak>() {
+    override fun initialValue() = Keccak()
 }
+internal fun hashBytes(b: ByteArray): ByteArray =
+    ByteArray(32).also { encodingKeccak.get()!!.hash(b,0,b.size,it,0) }
 internal object Rlp {
     private fun frame(prefix: Int, b: ByteArray): ByteArray {
         if (b.size <= 55) return byteArrayOf((prefix + b.size).toByte()) + b

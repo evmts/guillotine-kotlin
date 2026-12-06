@@ -2,7 +2,13 @@
 
 Guillotine Kotlin is an Android ART/DEX implementation of the Ethereum Virtual Machine and an experimental cross-language testbed for the official [Zig Guillotine EVM](https://github.com/evmts/guillotine). The project is open source and welcomes forks.
 
-The conformance target is **66,652 official Ethereum state tests** from EEST `tests@v21.0.3`, Frontier through Osaka, in each of the adaptive, forced Tier 0 and forced Tier 1 modes. Full-suite verification is in progress.
+Guillotine Kotlin **passes all 66,652/66,652 official Ethereum state tests** in EEST `tests@v21.0.3` (Frontier–Osaka). Each of adaptive dispatch, forced Tier 0 and forced Tier 1 passed independently on Cloudflare. The runner compares the post-state trie root, receipt log hash and expected transaction exception for every case.
+
+Run all three tiers with the pinned fixtures in the container.
+
+```sh
+NEED_EEST=1 ./scripts/cf_run.sh './scripts/build_cli.sh && ./guillotine-kotlin-eest --dir "$EEST_DIR" --all-tiers'
+```
 
 ## Android library
 

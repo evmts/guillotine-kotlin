@@ -72,6 +72,7 @@ internal fun World.transact(t:Tx):Outcome {
         touch(a); save(a); a.nonce+=ONE
         a.code=if(auth.target.signum()==0) NO_BYTES else byteArrayOf(0xef.toByte(),1,0)+auth.target.fixed(20)
     }
+    authorizationRefund=refund
     val r=if(t.to==null) create(1,sender,deployment(sender,t.nonce,null,t.data),t.value,gas-ig,t.data)
     else {
         val a=account(t.to)

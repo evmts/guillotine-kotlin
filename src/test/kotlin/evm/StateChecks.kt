@@ -3,6 +3,21 @@ package evm
 import java.io.File
 
 fun stateChecks() {
+    val logs = ReceiptLogs()
+    val address = ByteArray(20) { (it * 11).toByte() }
+    val memory = ByteArray(1025) { (it * 113).toByte() }
+    val topics = LongArray(16) { 0x1234567890abcdL * it }
+    val encoded = ArrayList<ByteArray>()
+    val mark = logs.size
+    for (n in intArrayOf(0,1,55,56,255,256,999,1)) for (k in 0..4) {
+        val off = if (k % 2 == 0) 1 else 2
+        logs.append(address,topics,12,k,memory,off,n)
+        val topicList = Rlp.list((0 until k).map { Rlp.bytes(topics.wordBytes(12 - it*4)) })
+        encoded.add(Rlp.list(listOf(Rlp.bytes(address),topicList,Rlp.bytes(memory.copyOfRange(off,off+n)))))
+        check(logs.hash().contentEquals(hashBytes(Rlp.list(encoded))))
+    }
+    logs.revert(mark)
+    check(logs.hash().contentEquals(hashBytes(Rlp.list(emptyList()))))
     val slots = SlotStore()
     val first = slots.slot(2,1,2,3,4)
     slots.seed(first,1,2,3,4)

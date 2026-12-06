@@ -6,6 +6,7 @@ object VmChecks {
     private fun bytes(vararg ops: Int) = ByteArray(ops.size) { ops[it].toByte() }
 
     fun run() {
+        checkDeepCalls()
         val vm = Vm()
         val sum = bytes(0x60, 0xa, 0x60, 0x20, 0x01, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3)
         for (tier in -1..1) {
@@ -92,4 +93,37 @@ object VmChecks {
             }
         }
     }
+}
+
+internal fun checkDeepCalls() {
+    // Before EIP-150, each child can receive almost the parent's entire budget.
+    // The bytecode reserves 100 gas at each level, calls itself, and returns STOP.
+    val code = byteArrayOf(0x60,0,0x60,0,0x60,0,0x60,0,0x60,0,0x30,0x60,100,0x5a,0x03,0xf1.toByte(),0)
+    val block = Block(ZERO, ZERO, ZERO, ZERO, ZERO, java.math.BigInteger.valueOf(10000000), ONE)
+    var error: Throwable? = null
+    val worker = Thread(null, Runnable {
+        try {
+            for (tier in -1..1) {
+                val w = World(Fork.FRONTIER, block, tier)
+                val a = w.account(java.math.BigInteger.valueOf(0x1000))
+                a.code = code
+                a.exists = true
+                var deepest = 0
+                var callOps = 0
+                w.observer = object : VmTrace() {
+                    override fun step(vm: Vm, pc: Int, op: Int, cost: Int, stack: LongArray, words: Int, tier: Int) {
+                        deepest = maxOf(deepest, vm.depth)
+                        if (op == 0xf1) callOps++
+                    }
+                }
+                val r = w.message(1, a, a, ZERO, ZERO, 1_000_000L, NO_BYTES, 0xf1, false)
+                check(r.ok && deepest == 1025 && callOps == 1025) { "depth=$deepest calls=$callOps result=$r" }
+            }
+        } catch (t: Throwable) {
+            error = t
+        }
+    }, "evm-depth-check", 256 * 1024L)
+    worker.start()
+    worker.join()
+    error?.let { throw it }
 }

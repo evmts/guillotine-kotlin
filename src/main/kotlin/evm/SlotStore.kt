@@ -146,11 +146,13 @@ private class UndoLog {
     var size = 0
         private set
 
+    private fun grow() {
+        entries = entries.copyOf(size * 2)
+        old = old.copyOf(size * 8)
+    }
+
     fun save(slot: Int, kind: Int, state: LongArray) {
-        if (size == entries.size) {
-            entries = entries.copyOf(size * 2)
-            old = old.copyOf(size * 8)
-        }
+        if (size == entries.size) grow()
         entries[size] = (slot shl 2) or kind
         if (kind != WARM) System.arraycopy(state, slot * 4, old, size * 4, 4)
         size++

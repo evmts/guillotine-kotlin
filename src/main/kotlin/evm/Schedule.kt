@@ -77,6 +77,10 @@ internal class Schedule(val bytes: ByteArray, val fork: Int) {
 
     fun memoized(pc: Int): Boolean = proofMemo[(pc xor (pc ushr 5)) and 63] == pc + 1
 
+    private fun growProofs() {
+        jumps = LongArray((bytes.size + 63) ushr 6)
+    }
+
     fun prove(target: Int): Boolean {
         if (target < prefix) return jumps[target ushr 6] and (1L shl target) != 0L
         var pc = target
@@ -85,7 +89,7 @@ internal class Schedule(val bytes: ByteArray, val fork: Int) {
         while (pc > prefix) {
             if (++attempts > 64) {
                 pc = prefix
-                if (jumps.isEmpty()) jumps = LongArray((bytes.size + 63) ushr 6)
+                if (jumps.isEmpty()) growProofs()
                 record = true
                 break
             }
