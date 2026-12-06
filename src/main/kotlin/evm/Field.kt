@@ -9,7 +9,8 @@ import java.math.BigInteger
 internal class Arena {
     @JvmField var m = LongArray(1 shl 15)
     @JvmField var sp = 0
-    @JvmField val naf = ByteArray(1536)
+    // One 640-bit scalar, or Curve.BATCH scalars of Curve.DIGITS digits each.
+    @JvmField val naf = ByteArray(Curve.BATCH * Curve.DIGITS)
     @JvmField val keccak = Keccak()
     @JvmField val bytes = ByteArray(64)
 

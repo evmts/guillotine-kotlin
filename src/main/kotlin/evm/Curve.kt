@@ -318,6 +318,39 @@ internal class Curve(@JvmField val f: Field, private val minusThree: Boolean, pr
         s.sp = t
     }
 
+    /**
+     * r += sum of [k_i]P_i over [count] <= [BATCH] Jacobian points stored
+     * contiguously at [points], with eight-limb raw scalars at [scalars]. The
+     * points share one doubling chain (Straus).
+     */
+    fun mulMany(s: Arena, r: Int, points: Int, scalars: Int, count: Int) {
+        val t = s.take(count * 8 * size + 2 * size + count)
+        val acc = t + count * 8 * size
+        val scratch = acc + size
+        val lengths = scratch + size
+        val m = s.m
+        var longest = 0
+        for (i in 0 until count) {
+            val length = recode(s, scalars + 8 * i, 8, 5, i * DIGITS)
+            m[lengths + i] = length.toLong()
+            if (length > longest) longest = length
+            oddTable(s, t + i * 8 * size, points + i * size, 8, scratch)
+        }
+        setInfinity(s, acc)
+        val naf = s.naf
+        for (bit in longest - 1 downTo 0) {
+            dbl(s, acc, acc)
+            for (i in 0 until count) {
+                if (bit < s.m[lengths + i]) {
+                    val digit = naf[i * DIGITS + bit].toInt()
+                    if (digit != 0) addDigit(s, acc, t + i * 8 * size, digit, scratch)
+                }
+            }
+        }
+        add(s, r, r, acc)
+        s.sp = t
+    }
+
     fun mulConst(s: Arena, r: Int, p: Int, scalar: LongArray) {
         val t = s.take(scalar.size)
         System.arraycopy(scalar, 0, s.m, t, scalar.size)
@@ -328,7 +361,7 @@ internal class Curve(@JvmField val f: Field, private val minusThree: Boolean, pr
     /** r = [k1]G + [k2]q where [base] holds affine odd multiples G, 3G, ..., 127G. */
     fun mulBase(s: Arena, r: Int, k1: Int, base: LongArray, k2: Int, q: Int, limbs: Int) {
         val length1 = recode(s, k1, limbs, BASE_WIDTH, 0)
-        val length2 = recode(s, k2, limbs, 5, 768)
+        val length2 = recode(s, k2, limbs, 5, DIGITS)
         val t = s.take(10 * size)
         val acc = t + 8 * size
         val scratch = t + 9 * size
@@ -348,7 +381,7 @@ internal class Curve(@JvmField val f: Field, private val minusThree: Boolean, pr
                 }
             }
             if (i < length2) {
-                val digit = naf[768 + i].toInt()
+                val digit = naf[DIGITS + i].toInt()
                 if (digit != 0) addDigit(s, acc, t, digit, scratch)
             }
         }
@@ -380,6 +413,9 @@ internal class Curve(@JvmField val f: Field, private val minusThree: Boolean, pr
 
     companion object {
         const val BASE_WIDTH = 8
+        const val BATCH = 8
+        /** Room for the signed digits of one 256-bit scalar. */
+        const val DIGITS = 264
     }
 }
 

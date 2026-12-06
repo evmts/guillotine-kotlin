@@ -6,9 +6,8 @@ import java.math.BigInteger
 internal object Bn254 {
     private val seed = BigInteger.valueOf(4965661367192848881L)
     private val fp = Fp.of(BigInteger("21888242871839275222246405745257275088696311157297823662689037894645226208583"))
-    // psi(Q) = [6x^2]Q exactly when [r]Q = O: psi^2 - t psi + p = 0 and 36x^4 - 6x^2 t + p = r.
     private val pairing = Pairing(fp, 3, true, false, seed.multiply(BigInteger.valueOf(6)).add(TWO), false,
-        seed.toLong(), true, seed.multiply(seed).multiply(BigInteger.valueOf(6)))
+        seed.toLong(), true, seed)
     private val g1 = pairing.g1
     private val g2 = pairing.g2
     private val f2 = pairing.f2
@@ -183,18 +182,22 @@ internal object Bls12 {
     fun g1Msm(input: ByteArray): ByteArray {
         val s = Arena.get()
         val a = s.take(2 * n)
-        val k = s.take(8)
-        val p = s.take(3 * n)
-        val sum = s.take(3 * n)
+        val scalars = s.take(8 * Curve.BATCH)
+        val points = s.take(Curve.BATCH * g1.size)
+        val sum = s.take(g1.size)
         g1.setInfinity(s, sum)
+        var held = 0
         for (at in input.indices step 160) {
             if (!readG1(s, a, input, at)) continue
             require(inG1(s, a))
-            readScalar(s, k, input, at + 128)
-            g1.fromAffine(s, p, a)
-            g1.mul(s, p, p, k, 8)
-            g1.add(s, sum, sum, p)
+            g1.fromAffine(s, points + held * g1.size, a)
+            readScalar(s, scalars + 8 * held, input, at + 128)
+            if (++held == Curve.BATCH) {
+                g1.mulMany(s, sum, points, scalars, held)
+                held = 0
+            }
         }
+        if (held != 0) g1.mulMany(s, sum, points, scalars, held)
         return encodeG1(s, sum)
     }
 
@@ -213,18 +216,22 @@ internal object Bls12 {
     fun g2Msm(input: ByteArray): ByteArray {
         val s = Arena.get()
         val a = s.take(4 * n)
-        val k = s.take(8)
-        val p = s.take(6 * n)
-        val sum = s.take(6 * n)
+        val scalars = s.take(8 * Curve.BATCH)
+        val points = s.take(Curve.BATCH * g2.size)
+        val sum = s.take(g2.size)
         g2.setInfinity(s, sum)
+        var held = 0
         for (at in input.indices step 288) {
             if (!readG2(s, a, input, at)) continue
             require(pairing.inG2(s, a))
-            readScalar(s, k, input, at + 256)
-            g2.fromAffine(s, p, a)
-            g2.mul(s, p, p, k, 8)
-            g2.add(s, sum, sum, p)
+            g2.fromAffine(s, points + held * g2.size, a)
+            readScalar(s, scalars + 8 * held, input, at + 256)
+            if (++held == Curve.BATCH) {
+                g2.mulMany(s, sum, points, scalars, held)
+                held = 0
+            }
         }
+        if (held != 0) g2.mulMany(s, sum, points, scalars, held)
         return encodeG2(s, sum)
     }
 

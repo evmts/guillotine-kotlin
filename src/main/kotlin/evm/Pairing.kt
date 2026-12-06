@@ -375,22 +375,23 @@ internal class Pairing(
         s.sp = t
     }
 
-    private fun doubleStep(s: Arena, pair: Int, f: Int) {
-        val xp = pair
-        val yp = pair + n
-        val x = pair + 6 * n
+    /**
+     * Doubles the Jacobian twist point at [x] and writes the tangent line as
+     * three Fp2 values: the yP factor, the xP factor and the constant.
+     */
+    private fun doubleCoefficients(s: Arena, x: Int, out: Int) {
         val y = x + e2
         val z = y + e2
-        val t = s.take(9 * e2)
+        val t = s.take(6 * e2)
         val a = t
         val b = t + e2
         val c = t + 2 * e2
         val d = t + 3 * e2
         val e = t + 4 * e2
         val zz = t + 5 * e2
-        val la = t + 6 * e2
-        val lb = t + 7 * e2
-        val lc = t + 8 * e2
+        val la = out
+        val lb = out + e2
+        val lc = out + 2 * e2
         f2.sqr(s, a, x)
         f2.sqr(s, b, y)
         f2.sqr(s, c, b)
@@ -406,12 +407,10 @@ internal class Pairing(
         f2.sub(s, lc, lc, b)
         f2.sub(s, lc, lc, b)
         f2.mul(s, lb, e, zz)
-        f2.scale(s, lb, lb, xp)
         f2.neg(s, lb, lb)
         f2.mul(s, z, y, z)
         f2.dbl(s, z, z)
         f2.mul(s, la, z, zz)
-        f2.scale(s, la, la, yp)
         f2.sqr(s, a, e)
         f2.sub(s, a, a, d)
         f2.sub(s, a, a, d)
@@ -422,26 +421,23 @@ internal class Pairing(
         f2.dbl(s, c, c)
         f2.sub(s, y, d, c)
         f2.copy(s, x, a)
-        mulLine(s, f, la, lb, lc)
         s.sp = t
     }
 
-    private fun addStep(s: Arena, pair: Int, q: Int, f: Int) {
-        val xp = pair
-        val yp = pair + n
-        val x = pair + 6 * n
+    /** Adds the affine twist point [q] to the accumulator at [x] and writes the chord line. */
+    private fun addCoefficients(s: Arena, x: Int, q: Int, out: Int) {
         val y = x + e2
         val z = y + e2
-        val t = s.take(9 * e2)
+        val t = s.take(6 * e2)
         val zz = t
         val h = t + e2
         val rr = t + 2 * e2
         val hh = t + 3 * e2
         val hhh = t + 4 * e2
         val v = t + 5 * e2
-        val la = t + 6 * e2
-        val lb = t + 7 * e2
-        val lc = t + 8 * e2
+        val la = out
+        val lb = out + e2
+        val lc = out + 2 * e2
         f2.sqr(s, zz, z)
         f2.mul(s, h, q, zz)
         f2.mul(s, rr, q + e2, z)
@@ -452,9 +448,8 @@ internal class Pairing(
         f2.mul(s, hhh, h, hh)
         f2.mul(s, v, x, hh)
         f2.mul(s, z, z, h)
-        f2.scale(s, la, z, yp)
-        f2.scale(s, lb, rr, xp)
-        f2.neg(s, lb, lb)
+        f2.copy(s, la, z)
+        f2.neg(s, lb, rr)
         f2.mul(s, lc, rr, q)
         f2.mul(s, zz, z, q + e2)
         f2.sub(s, lc, lc, zz)
@@ -467,8 +462,107 @@ internal class Pairing(
         f2.mul(s, hhh, y, hhh)
         f2.sub(s, y, v, hhh)
         f2.copy(s, x, zz)
-        mulLine(s, f, la, lb, lc)
         s.sp = t
+    }
+
+    /** f *= line evaluated at the affine G1 point [point]. */
+    private fun applyLine(s: Arena, f: Int, point: Int, table: LongArray?, at: Int) {
+        val t = s.take(2 * e2)
+        val m = s.m
+        if (table == null) {
+            f2.scale(s, t, at, point + n)
+            f2.scale(s, t + e2, at + e2, point)
+            mulLine(s, f, t, t + e2, at + 2 * e2)
+        } else {
+            val u = s.take(3 * e2)
+            System.arraycopy(table, at, m, u, 3 * e2)
+            f2.scale(s, t, u, point + n)
+            f2.scale(s, t + e2, u + e2, point)
+            mulLine(s, f, t, t + e2, u + 2 * e2)
+        }
+        s.sp = t
+    }
+
+    private fun doubleStep(s: Arena, pair: Int, f: Int) {
+        val t = s.take(3 * e2)
+        doubleCoefficients(s, pair + 6 * n, t)
+        applyLine(s, f, pair, null, t)
+        s.sp = t
+    }
+
+    private fun addStep(s: Arena, pair: Int, q: Int, f: Int) {
+        val t = s.take(3 * e2)
+        addCoefficients(s, pair + 6 * n, q, t)
+        applyLine(s, f, pair, null, t)
+        s.sp = t
+    }
+
+    /** Number of line triples [prepare] emits. */
+    private val lineCount = loop.bitLength() - 1 + loop.bitCount() - 1 + (if (bn) 2 else 0)
+
+    /** Miller-loop lines of a fixed affine twist point, in evaluation order. */
+    fun prepare(q: LongArray): LongArray {
+        val s = Arena()
+        val out = LongArray(lineCount * 3 * e2)
+        val point = s.take(2 * e2)
+        val acc = s.take(3 * e2)
+        val line = s.take(3 * e2)
+        val q1 = s.take(2 * e2)
+        System.arraycopy(q, 0, s.m, point, 2 * e2)
+        g2.fromAffine(s, acc, point)
+        var index = 0
+        fun emit() {
+            System.arraycopy(s.m, line, out, index * 3 * e2, 3 * e2)
+            index++
+        }
+        for (bit in loop.bitLength() - 2 downTo 0) {
+            doubleCoefficients(s, acc, line)
+            emit()
+            if (loop.testBit(bit)) {
+                addCoefficients(s, acc, point, line)
+                emit()
+            }
+        }
+        if (bn) {
+            psi(s, q1, point)
+            addCoefficients(s, acc, q1, line)
+            emit()
+            psi(s, q1, q1)
+            f2.neg(s, q1 + e2, q1 + e2)
+            addCoefficients(s, acc, q1, line)
+            emit()
+        }
+        check(index == lineCount)
+        return out
+    }
+
+    /**
+     * Product check for [count] affine G1 points (2n limbs each, none at
+     * infinity) against prepared twist points.
+     */
+    fun checkPrepared(s: Arena, points: Int, tables: Array<LongArray>, first: Int, count: Int): Boolean {
+        if (count == 0) return true
+        val f = s.take(e12)
+        one12(s, f)
+        var index = 0
+        for (bit in loop.bitLength() - 2 downTo 0) {
+            sqr12(s, f, f)
+            for (i in 0 until count) applyLine(s, f, points + i * 2 * n, tables[first + i], index * 3 * e2)
+            index++
+            if (loop.testBit(bit)) {
+                for (i in 0 until count) applyLine(s, f, points + i * 2 * n, tables[first + i], index * 3 * e2)
+                index++
+            }
+        }
+        if (bn) for (extra in 0..1) {
+            for (i in 0 until count) applyLine(s, f, points + i * 2 * n, tables[first + i], index * 3 * e2)
+            index++
+        }
+        if (negative) conj12(s, f, f)
+        finalExponentiation(s, f)
+        val ok = isOne12(s, f)
+        s.sp = f
+        return ok
     }
 
     private fun expSeed(s: Arena, r: Int, a: Int) {
@@ -587,14 +681,42 @@ internal class Pairing(
         return ok
     }
 
-    /** Order-r membership for an affine twist point. */
+    /**
+     * Order-r membership for an affine twist point. psi satisfies
+     * X^2 - tX + p on the twist and acts on the order-r subgroup as p.
+     * BN: (x+1) + x psi + x psi^2 - 2x psi^3 vanishes at p modulo r, and its
+     * resultant with the characteristic polynomial meets the twist order in
+     * exactly r, so the relation holds only on that subgroup.
+     * BLS12: psi(Q) = [x]Q (Scott).
+     */
     fun inG2(s: Arena, q: Int): Boolean {
-        val t = s.take(g2.size + 2 * e2)
-        g2.fromAffine(s, t, q)
-        g2.mulConst(s, t, t, subgroup)
-        psi(s, t + g2.size, q)
-        if (negative) f2.neg(s, t + g2.size + e2, t + g2.size + e2)
-        val ok = g2.equalsAffine(s, t, t + g2.size)
+        val size = g2.size
+        val t = s.take(4 * size)
+        val a = t
+        val b = t + size
+        val c = t + 2 * size
+        val d = t + 3 * size
+        g2.fromAffine(s, a, q)
+        g2.mulConst(s, a, a, subgroup)
+        val ok: Boolean
+        if (bn) {
+            psiJacobian(s, b, a)
+            psiJacobian(s, c, b)
+            g2.dbl(s, d, a)
+            psiJacobian(s, d, d)
+            psiJacobian(s, d, d)
+            psiJacobian(s, d, d)
+            g2.addMixed(s, a, a, q)
+            g2.add(s, a, a, b)
+            g2.add(s, a, a, c)
+            g2.negate(s, d, d)
+            g2.add(s, a, a, d)
+            ok = g2.isInfinity(s, a)
+        } else {
+            psi(s, b, q)
+            f2.neg(s, b + e2, b + e2)
+            ok = g2.equalsAffine(s, a, b)
+        }
         s.sp = t
         return ok
     }

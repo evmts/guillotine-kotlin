@@ -205,6 +205,8 @@ object CryptoChecks {
                 same(8, g1(null) + g2(qb) + g1(pa) + g2(null), "infinite")
                 same(8, g1(pa) + g2(qb) + g1(null) + g2(null) + g1(third) + g2(h), "padded")
                 same(8, g1(pa) + g2(loose), "subgroup")
+                same(8, g1(pa) + g2(c.multiply(loose, order)), "cofactor component")
+                same(8, g1(pa) + g2(c.addPoint(h, c.multiply(loose, order))), "mixed component")
                 same(8, g1(pa) + g2(RefTwist(h.x, c.neg(h.x))), "off curve")
                 same(8, g1(pa) + word(p) + word(ZERO) + word(ZERO) + word(ZERO), "range")
                 same(8, g1(pa) + g2(c.multiply(h, TWO)) + g1(c.base.mul(g, a)) + g2(c.multiply(h, order - TWO)), "double")
@@ -252,6 +254,21 @@ object CryptoChecks {
         }
         same(12, g1(loose) + word(TWO), "g1 subgroup")
         same(14, g2(looseTwist) + word(TWO), "g2 subgroup")
+        same(12, g1(c.base.mul(loose, order)) + word(TWO), "g1 cofactor component")
+        same(14, g2(c.multiply(looseTwist, order)) + word(TWO), "g2 cofactor component")
+        same(12, g1(c.base.add(g, c.base.mul(loose, order))) + word(TWO), "g1 mixed component")
+        same(14, g2(c.addPoint(h, c.multiply(looseTwist, order))) + word(TWO), "g2 mixed component")
+        var g1Many = ByteArray(0)
+        var g2Many = ByteArray(0)
+        for (i in 0 until 19) {
+            val scalar = if (i == 5) ZERO else if (i == 6) order else BigInteger(256, random)
+            g1Many += g1(if (i == 3) null else c.base.mul(g, below(order))) + word(scalar)
+            if (i < 10) g2Many += g2(if (i == 2) null else c.multiply(h, below(order))) + word(scalar)
+        }
+        same(12, g1Many, "g1 msm batches")
+        same(14, g2Many, "g2 msm batches")
+        same(12, g1Many.copyOf(8 * 160), "g1 msm full batch")
+        same(12, g1Many.copyOf(9 * 160), "g1 msm batch plus one")
         same(12, g1(null) + word(TWO) + g1(points[3]) + word(BigInteger(256, random)) + g1(points[4]) + word(BigInteger(256, random)), "g1 msm")
         same(14, g2(twists[3]) + word(BigInteger(256, random)) + g2(null) + word(TWO) + g2(twists[4]) + word(BigInteger(255, random)), "g2 msm")
         val invalid = listOf(fe(p) + fe(ONE), fe(ONE) + fe(ONE), fe(ONE.shiftLeft(384)) + fe(ZERO), fe(ZERO) + fe(TWO),
