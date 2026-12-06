@@ -21,3 +21,15 @@ Run the release DEX audit and Kotlin unit checks inside Cloudflare.
 ```
 
 The DEX audit reports method references, registers, direct allocation instructions and packed switches from build-tools 35.0.0. The direct DEX build uses the Android platform as its Java API classpath. The Android Gradle library configuration is in `build.gradle.kts`.
+
+## Benchmarks and traces
+
+The CLI accepts fleet workload JSON. All **90/90** benchmark comparisons (45 workloads, warm and cold) match the Zig comparator on success, gas used and output bytes.
+
+```sh
+NEED_BENCH=1 ./scripts/cf_run.sh './scripts/build_cli.sh && python3 scripts/parity.py'
+NEED_BENCH=1 ./scripts/cf_run.sh './scripts/build_cli.sh && ./guillotine-kotlin-bench --workload /tmp/workloads/factorial.json --trace -'
+NEED_BENCH=1 ./scripts/cf_run.sh './scripts/build_cli.sh && ./guillotine-kotlin-bench --workload /tmp/workloads/factorial.json --mode warm --trace-profile -'
+```
+
+`--trace` writes one pre-execution record per opcode and a final transaction summary. `--trace-profile` times ordinary execution, then collects dispatch, opcode, fusion and trigram counts in a separate replay. Both options accept a file path or `-` for standard output.
