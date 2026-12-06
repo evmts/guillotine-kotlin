@@ -1,0 +1,349 @@
+package evm
+
+import java.lang.Long.compareUnsigned
+import java.lang.Long.divideUnsigned
+import java.lang.Long.numberOfLeadingZeros
+import java.lang.Long.remainderUnsigned
+
+private const val MASK32 = 0xffff_ffffL
+private const val RADIX = 0x1_0000_0000L
+
+/** Scratch belongs to a single worker. EVM words use four least-significant-first limbs. */
+class U256 {
+    private val wide = LongArray(8)
+    private val base = LongArray(4)
+    private val product = LongArray(4)
+    private val modulus = LongArray(4)
+    // Normalized dividend, divisor and quotient digits for Knuth D in radix 2^32.
+    private val u = LongArray(17)
+    private val v = LongArray(8)
+    private val q = LongArray(16)
+
+    fun unary(op: Int, words: LongArray, top: Int) {
+        when (op) {
+            0x15 -> small(words, top, if (bits(words, top) == 0) 1 else 0)
+            0x19 -> for (i in 0..3) words[top + i] = words[top + i].inv()
+            0x1e -> small(words, top, (256 - bits(words, top)).toLong())
+            else -> throw IllegalArgumentException("unary opcode")
+        }
+    }
+
+    fun binary(op: Int, words: LongArray, top: Int, next: Int) {
+        when (op) {
+            0x01 -> add(words, top, next, words, next)
+            0x02 -> {
+                multiply(words, top, words, next, product, 4)
+                copy(product, 0, words, next)
+            }
+            0x03 -> subtract(words, top, next)
+            in 0x04..0x07 -> divide(op, words, top, next)
+            0x0a -> power(words, top, next)
+            0x0b -> signExtend(words, top, next)
+            in 0x10..0x14 -> {
+                val order = compare(words, top, next, op == 0x12 || op == 0x13)
+                val truth = when (op) {
+                    0x10, 0x12 -> order < 0
+                    0x11, 0x13 -> order > 0
+                    else -> order == 0
+                }
+                small(words, next, if (truth) 1 else 0)
+            }
+            0x16 -> for (i in 0..3) words[next + i] = words[top + i] and words[next + i]
+            0x17 -> for (i in 0..3) words[next + i] = words[top + i] or words[next + i]
+            0x18 -> for (i in 0..3) words[next + i] = words[top + i] xor words[next + i]
+            0x1a -> {
+                val index = limit(words, top)
+                val byte = if (index >= 32) 0L
+                    else (words[next + 3 - (index ushr 3)] ushr (8 * (7 - (index and 7)))) and 255L
+                small(words, next, byte)
+            }
+            in 0x1b..0x1d -> shift(op, words, top, next)
+            else -> throw IllegalArgumentException("binary opcode")
+        }
+    }
+
+    fun ternary(op: Int, words: LongArray, top: Int, next: Int, third: Int) {
+        if (bits(words, third) == 0) {
+            small(words, third, 0)
+            return
+        }
+        val limbs = when (op) {
+            0x08 -> {
+                wide[4] = add(words, top, next, wide, 0)
+                5
+            }
+            0x09 -> {
+                multiply(words, top, words, next, wide, 8)
+                8
+            }
+            else -> throw IllegalArgumentException("ternary opcode")
+        }
+        divRem(wide, limbs, words, third, words, third, true)
+    }
+
+    private fun power(words: LongArray, top: Int, next: Int) {
+        val count = bits(words, next)
+        copy(words, top, base, 0)
+        small(wide, 0, 1)
+        for (i in 0 until count) {
+            if ((words[next + (i ushr 6)] ushr (i and 63)) and 1L != 0L) {
+                multiply(wide, 0, base, 0, product, 4)
+                copy(product, 0, wide, 0)
+            }
+            if (i + 1 < count) {
+                multiply(base, 0, base, 0, product, 4)
+                copy(product, 0, base, 0)
+            }
+        }
+        copy(wide, 0, words, next)
+    }
+
+    private fun divide(op: Int, words: LongArray, top: Int, next: Int) {
+        val remainder = op == 0x06 || op == 0x07
+        if (bits(words, next) == 0) return // Divisor and result share the same slot.
+        val signed = op == 0x05 || op == 0x07
+        val leftNegative = signed && words[top + 3] < 0
+        val rightNegative = signed && words[next + 3] < 0
+        if (!leftNegative && !rightNegative &&
+            (words[top + 1] or words[top + 2] or words[top + 3] or
+                words[next + 1] or words[next + 2] or words[next + 3]) == 0L) {
+            words[next] = if (remainder) remainderUnsigned(words[top], words[next])
+                          else divideUnsigned(words[top], words[next])
+            return
+        }
+        copy(words, top, wide, 0)
+        copy(words, next, modulus, 0)
+        if (leftNegative) negate(wide, 0)
+        if (rightNegative) negate(modulus, 0)
+        divRem(wide, 4, modulus, 0, words, next, remainder)
+        if (leftNegative xor (!remainder && rightNegative)) negate(words, next)
+    }
+
+    private fun divRem(n: LongArray, limbs: Int, d: LongArray, di: Int, dst: LongArray, at: Int, remainder: Boolean) {
+        for (i in 0 until limbs) {
+            u[2 * i] = n[i] and MASK32
+            u[2 * i + 1] = n[i] ushr 32
+        }
+        for (i in 0..3) {
+            v[2 * i] = d[di + i] and MASK32
+            v[2 * i + 1] = d[di + i] ushr 32
+        }
+        var un = limbs * 2
+        var vn = 8
+        while (un > 0 && u[un - 1] == 0L) un--
+        while (v[vn - 1] == 0L) vn-- // Caller checked for a nonzero divisor.
+        if (un < vn) {
+            if (remainder) copy(n, 0, dst, at) else small(dst, at, 0)
+            return
+        }
+        if (vn == 1) {
+            var rem = 0L
+            for (i in un - 1 downTo 0) {
+                val numerator = (rem shl 32) or u[i]
+                val digit = divideUnsigned(numerator, v[0])
+                q[i] = digit
+                rem = numerator - digit * v[0]
+            }
+            if (remainder) small(dst, at, rem) else pack(q, un, dst, at)
+            return
+        }
+
+        // Set the high bit of the top divisor digit so each trial digit needs at most two corrections.
+        val shift = numberOfLeadingZeros(v[vn - 1]) - 32
+        normalize(v, vn, shift)
+        u[un] = normalize(u, un, shift)
+        val high = v[vn - 1]
+        for (j in un - vn downTo 0) {
+            val hi = u[j + vn]
+            val lo = u[j + vn - 1]
+            val numerator = (hi shl 32) or lo
+            var guess = if (hi == high) MASK32 else divideUnsigned(numerator, high)
+            var rem = if (hi == high) lo + high else numerator - guess * high
+            while (rem < RADIX && compareUnsigned(guess * v[vn - 2], (rem shl 32) or u[j + vn - 2]) > 0) {
+                guess--
+                rem += high
+            }
+            var borrow = 0L
+            for (i in 0 until vn) {
+                val term = guess * v[i] + borrow
+                val difference = u[j + i] - (term and MASK32)
+                u[j + i] = difference and MASK32
+                borrow = (term ushr 32) + (difference ushr 63)
+            }
+            val difference = hi - borrow
+            u[j + vn] = difference and MASK32
+            if (difference < 0) {
+                guess--
+                var carry = 0L
+                for (i in 0 until vn) {
+                    val sum = u[j + i] + v[i] + carry
+                    u[j + i] = sum and MASK32
+                    carry = sum ushr 32
+                }
+                u[j + vn] = (u[j + vn] + carry) and MASK32
+            }
+            q[j] = guess
+        }
+        if (!remainder) {
+            pack(q, un - vn + 1, dst, at)
+        } else {
+            if (shift != 0) {
+                for (i in 0 until vn) {
+                    val upper = if (i + 1 == vn) 0 else u[i + 1]
+                    u[i] = ((u[i] ushr shift) or (upper shl (32 - shift))) and MASK32
+                }
+            }
+            pack(u, vn, dst, at)
+        }
+    }
+
+    private fun normalize(a: LongArray, count: Int, shift: Int): Long {
+        var carry = 0L
+        for (i in 0 until count) {
+            val digit = (a[i] shl shift) or carry
+            a[i] = digit and MASK32
+            carry = digit ushr 32
+        }
+        return carry
+    }
+
+    private fun pack(a: LongArray, count: Int, dst: LongArray, at: Int) {
+        for (i in 0..3) {
+            val lo = if (i * 2 < count) a[i * 2] else 0L
+            val hi = if (i * 2 + 1 < count) a[i * 2 + 1] else 0L
+            dst[at + i] = lo or (hi shl 32)
+        }
+    }
+
+    private fun multiply(a: LongArray, ai: Int, b: LongArray, bi: Int, out: LongArray, limbs: Int) {
+        var c0 = 0L
+        var c1 = 0L
+        for (k in 0 until limbs) {
+            var c2 = 0L
+            for (i in maxOf(0, k - 3)..minOf(k, 3)) {
+                val left = a[ai + i]
+                val right = b[bi + k - i]
+                val lo = left * right
+                c0 += lo
+                if (k + 1 < limbs) {
+                    val hi = mulHighUnsigned(left, right)
+                    val added = c1 + hi
+                    if (compareUnsigned(added, c1) < 0) c2++
+                    c1 = added
+                    if (compareUnsigned(c0, lo) < 0) {
+                        c1++
+                        if (c1 == 0L) c2++
+                    }
+                }
+            }
+            out[k] = c0
+            c0 = c1
+            c1 = c2
+        }
+    }
+
+    private fun add(w: LongArray, a: Int, b: Int, dst: LongArray, at: Int): Long {
+        var carry = 0L
+        for (i in 0..3) {
+            val left = w[a + i]
+            val sum = left + w[b + i]
+            dst[at + i] = sum + carry
+            carry = if (compareUnsigned(sum, left) < 0 || (carry == 1L && sum == -1L)) 1 else 0
+        }
+        return carry
+    }
+
+    private fun subtract(w: LongArray, a: Int, b: Int) {
+        var borrow = 0L
+        for (i in 0..3) {
+            val left = w[a + i]
+            val right = w[b + i]
+            w[b + i] = left - right - borrow
+            borrow = if (compareUnsigned(left, right) < 0 || (left == right && borrow != 0L)) 1 else 0
+        }
+    }
+
+    private fun negate(w: LongArray, at: Int) {
+        var carry = 1L
+        for (i in 0..3) {
+            val neg = w[at + i].inv() + carry
+            w[at + i] = neg
+            if (neg != 0L) carry = 0L
+        }
+    }
+
+    private fun compare(w: LongArray, a: Int, b: Int, signed: Boolean): Int {
+        for (i in 3 downTo 0) {
+            val left = w[a + i]
+            val right = w[b + i]
+            if (left != right) return if (signed && i == 3) left.compareTo(right) else compareUnsigned(left, right)
+        }
+        return 0
+    }
+
+    private fun signExtend(w: LongArray, top: Int, at: Int) {
+        val byte = limit(w, top)
+        if (byte >= 31) return
+        val limb = byte ushr 3
+        val shift = 8 * (7 - (byte and 7))
+        val extended = (w[at + limb] shl shift) shr shift
+        w[at + limb] = extended
+        for (i in limb + 1..3) w[at + i] = extended shr 63
+    }
+
+    private fun shift(op: Int, w: LongArray, top: Int, at: Int) {
+        val amount = limit(w, top)
+        val whole = amount ushr 6
+        val bits = amount and 63
+        if (op == 0x1b) {
+            for (i in 3 downTo 0) {
+                val j = i - whole
+                val lo = if (j >= 0) w[at + j] shl bits else 0L
+                val carry = if (j > 0 && bits != 0) w[at + j - 1] ushr (64 - bits) else 0L
+                w[at + i] = lo or carry
+            }
+        } else {
+            val fill = if (op == 0x1d) w[at + 3] shr 63 else 0L
+            for (i in 0..3) {
+                val j = i + whole
+                val lo = if (j < 4) w[at + j] else fill
+                val hi = if (j + 1 < 4) w[at + j + 1] else fill
+                w[at + i] = if (bits == 0) lo else (lo ushr bits) or (hi shl (64 - bits))
+            }
+        }
+    }
+
+    private fun limit(w: LongArray, at: Int): Int {
+        val lo = w[at]
+        return if ((w[at + 1] or w[at + 2] or w[at + 3]) == 0L && lo in 0..255L) lo.toInt() else 256
+    }
+
+    private fun small(w: LongArray, at: Int, value: Long) {
+        w[at] = value
+        w[at + 1] = 0
+        w[at + 2] = 0
+        w[at + 3] = 0
+    }
+
+    private fun copy(from: LongArray, i: Int, to: LongArray, j: Int) {
+        System.arraycopy(from, i, to, j, 4)
+    }
+
+    companion object {
+        fun bits(w: LongArray, at: Int): Int {
+            for (i in 3 downTo 0) {
+                if (w[at + i] != 0L) return 64 * (i + 1) - numberOfLeadingZeros(w[at + i])
+            }
+            return 0
+        }
+
+        fun mulHighUnsigned(x: Long, y: Long): Long {
+            val x0 = x and MASK32
+            val x1 = x ushr 32
+            val y0 = y and MASK32
+            val y1 = y ushr 32
+            val mid = x1 * y0 + ((x0 * y0) ushr 32)
+            return x1 * y1 + (mid ushr 32) + (((mid and MASK32) + x0 * y1) ushr 32)
+        }
+    }
+}
