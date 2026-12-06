@@ -10,10 +10,12 @@ internal data class Account(val id: Int, val address: BigInteger, var balance: B
     var warm: Boolean = false, var touched: Boolean = false, var destroyed: Boolean = false, var created: Boolean = false,
     val addressBytes: ByteArray = address.fixed(20)) {
     private var schedule: Schedule? = null
-    fun schedule(fork: Int, fusionEnabled: Boolean): Schedule {
+    // Code arrays are replaced, never edited in place, so identity names the bytecode.
+    fun schedule(fork: Int, fusionEnabled: Boolean, layout: Boolean): Schedule {
         val prior = schedule
-        if (prior != null && prior.fork == fork && prior.fusionEnabled == fusionEnabled && prior.bytes.contentEquals(code)) return prior
-        return Schedule(code.copyOf(), fork, fusionEnabled).also { schedule = it }
+        if (prior != null && prior.bytes === code && prior.fork == fork && prior.fusionEnabled == fusionEnabled &&
+            (prior.layout != null || !layout)) return prior
+        return Schedule(code, fork, fusionEnabled, layout).also { schedule = it }
     }
 
     fun empty() = balance.signum() == 0 && nonce.signum() == 0 && code.isEmpty()
@@ -30,7 +32,10 @@ data class Authorization(val chain:BigInteger,val target:BigInteger,val nonce:Bi
 data class Outcome(val ok: Boolean, val gas: Long, val out: ByteArray = NO_BYTES, val reason: String? = null, val refund:Long=0)
 internal data class Checkpoint(val accounts: Int, val slots: Int, val logs: Int)
 
-internal open class World(val forkId: Int, val block: Block, val policy: Int, val fusionEnabled: Boolean = true): VmHost() {
+internal open class World(val forkId: Int, val block: Block, val policy: Int, val fusionEnabled: Boolean = true,
+                          val profiled: Boolean = false): VmHost() {
+    // One slab holds every frame's EVM stack. A child starts above its caller's top word.
+    private var slab = LongArray(2 * 4096 + 64)
     val accounts = ArrayList<Account>()
     private val ids = HashMap<BigInteger, Int>()
     private val addresses = IntArray(256)
@@ -141,23 +146,29 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
         })
     }
     fun logsHash() = logs.hash()
-    private fun prepareFrame(depth: Int, account: Account, caller: BigInteger, value: BigInteger,
-                             stat: Boolean, code: ByteArray, input: ByteArray, gas: Long,
-                             deployment: Account?, schedule: Schedule? = null) {
+    private fun prepareFrame(depth: Int, floor: Int, account: Account, caller: BigInteger, value: BigInteger,
+                             stat: Boolean, input: ByteArray, gas: Long,
+                             deployment: Account?, schedule: Schedule) {
         while (frames.size < depth) {
             frames.add(Vm(this, store, fusionEnabled))
             callers.add(ZERO)
             values.add(ZERO)
         }
+        if (floor + 4096 + 16 > slab.size) {
+            slab = slab.copyOf(maxOf(floor + 4096 + 16, slab.size * 2))
+            for (frame in frames) frame.stack = slab
+        }
         val i = depth - 1
         val vm = frames[i]
+        vm.stack = slab
+        vm.floor = floor
         vm.account = account.id
         vm.depth = depth
         vm.isStatic = stat
         callers[i] = caller
         values[i] = value
         continuations[i].deployment = deployment
-        vm.prepare(code, gas, input, forkId, policy, observer, schedule)
+        vm.prepare(schedule.bytes, gas, input, forkId, policy, observer, schedule)
     }
 
     // Host CALL/CREATE handlers stage work and return. Nested EVM frames never
@@ -208,9 +219,9 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
 
     fun message(depth: Int, a: Account, target: Account, caller: BigInteger, value: BigInteger,
                 gas: Long, input: ByteArray, op: Int, stat: Boolean): Outcome =
-        prepareMessage(depth, a, target, caller, value, gas, input, op, stat) ?: drive(depth)
+        prepareMessage(depth, 0, a, target, caller, value, gas, input, op, stat) ?: drive(depth)
 
-    private fun prepareMessage(depth: Int, a: Account, target: Account, caller: BigInteger, value: BigInteger,
+    private fun prepareMessage(depth: Int, floor: Int, a: Account, target: Account, caller: BigInteger, value: BigInteger,
                                gas: Long, input: ByteArray, op: Int, stat: Boolean): Outcome? {
         val mark = beginFrame(depth)
         if (op == 0xf1) {
@@ -225,7 +236,8 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
         val resolved = if (forkId >= Fork.PRAGUE && target.delegation())
             account(BigInteger(1, target.code.copyOfRange(3, 23))) else target
         if (resolved.code.isEmpty()) return Outcome(true, gas)
-        prepareFrame(depth, a, caller, value, stat, resolved.code, input, gas, null, resolved.schedule(forkId, fusionEnabled))
+        prepareFrame(depth, floor, a, caller, value, stat, input, gas, null,
+            resolved.schedule(forkId, fusionEnabled, profiled || observer != null))
         return null
     }
     fun deployment(sender:Account, nonce:BigInteger, salt:ByteArray?, init:ByteArray): Account {
@@ -234,9 +246,9 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
         return account(BigInteger(1,hashBytes(encoded).copyOfRange(12,32)))
     }
     fun create(depth: Int, sender: Account, dest: Account, value: BigInteger, gas: Long, init: ByteArray): Outcome =
-        prepareCreate(depth, sender, dest, value, gas, init) ?: drive(depth)
+        prepareCreate(depth, 0, sender, dest, value, gas, init) ?: drive(depth)
 
-    private fun prepareCreate(depth: Int, sender: Account, dest: Account, value: BigInteger, gas: Long, init: ByteArray): Outcome? {
+    private fun prepareCreate(depth: Int, floor: Int, sender: Account, dest: Account, value: BigInteger, gas: Long, init: ByteArray): Outcome? {
         if (forkId >= Fork.BERLIN) warm(dest)
         if (dest.nonce.signum() != 0 || dest.code.isNotEmpty() || (0 until store.size).any { i ->
                 store.account(i)==dest.id && (0..3).any { store.current(i,it)!=0L }
@@ -245,7 +257,8 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
         touch(dest); save(dest); dest.created=true; dest.nonce=if (forkId>=Fork.SPURIOUS) ONE else ZERO
         adjust(sender,-value); adjust(dest,value)
         if (init.isEmpty()) return Outcome(true, gas)
-        prepareFrame(depth, dest, sender.address, value, false, init, NO_BYTES, gas, dest)
+        prepareFrame(depth, floor, dest, sender.address, value, false, NO_BYTES, gas, dest,
+            Schedule(init, forkId, fusionEnabled, profiled || observer != null))
         return null
     }
 
@@ -373,7 +386,7 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
         continuation.copyLimit = len
         val immediate = if (vm.depth >= 1025 || (hasValue && value > a.balance)) Outcome(false, childGas) else {
             val input = if (n == 0) NO_BYTES else vm.memory.copyOfRange(off, off + n)
-            prepareMessage(vm.depth + 1, if (op == 0xf2 || op == 0xf4) a else target, target,
+            prepareMessage(vm.depth + 1, top + 4, if (op == 0xf2 || op == 0xf4) a else target, target,
                 if (op == 0xf4) callers[vm.depth - 1] else a.address, value, childGas, input, op, vm.isStatic || op == 0xfa)
         }
         if (immediate == null) vm.suspended = true else deliver(vm, continuation, immediate.ok, immediate.gas, immediate.out, immediate.refund)
@@ -395,7 +408,7 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
         val continuation = continuations[vm.depth - 1]
         continuation.resultIndex = pos
         continuation.resultAddress = dest.address
-        val immediate = prepareCreate(vm.depth + 1, a, dest, value, gas, init)
+        val immediate = prepareCreate(vm.depth + 1, top + 4, a, dest, value, gas, init)
         if (immediate == null) vm.suspended = true else deliver(vm, continuation, immediate.ok, immediate.gas, immediate.out, immediate.refund)
         return true
     }

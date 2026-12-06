@@ -22,7 +22,7 @@ internal class StepWriter(private val out:Writer):VmTrace() {
     var steps=0L
     override fun step(vm:Vm,pc:Int,op:Int,cost:Int,stack:LongArray,words:Int,tier:Int) {
         val line=linkedMapOf("step" to steps++,"pc" to pc,"op" to op,"opName" to if (op==0x44 && vm.fork<Fork.PARIS) "DIFFICULTY" else OpNames.names[op],"gas" to vm.gasLeft,"gasCost" to cost,
-            "depth" to vm.depth,"stack" to (0 until words).map { "0x"+stack.num(it*4).toString(16) },"memSize" to vm.memSize,"refund" to (vm.host as World).aggregateRefund(vm.depth),"tier" to tier)
+            "depth" to vm.depth,"stack" to (0 until words).map { "0x"+stack.num(vm.stackBase+it*4).toString(16) },"memSize" to vm.memSize,"refund" to (vm.host as World).aggregateRefund(vm.depth),"tier" to tier)
         out.write(json(line)); out.write("\n")
     }
 }

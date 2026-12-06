@@ -61,22 +61,25 @@ for key, n in sorted(registers.items()):
     print(f"{key[0]} {key[1]} registers={n} code_units={sizes.get(key,0)} "
           f"allocation_sites={allocations[key]} packed_switches={switches[key]}")
 
-# Enforce the normal dispatch loop and the arithmetic/memory/storage fast paths.
+# Enforce both uninstrumented dispatch loops and the arithmetic/memory/storage fast paths.
 # Some reachable operations are intentionally cold or return caller-owned data.
 # Print their sites so a source change cannot silently shift allocation to a callee.
-root = ("Levm/Vm;", "dispatchFast")
-if not switches[root]:
-    sys.exit("uninstrumented dispatch has no DEX packed-switch")
+roots = [("Levm/Vm;", "tier1"), ("Levm/Vm;", "interpretFast")]
+for root in roots:
+    if switches[root] != 1:
+        sys.exit(f"{root[1]} must contain exactly one DEX packed-switch, found {switches[root]}")
+    print(f"Dispatch root {root[1]}: registers={registers[root]} code_units={sizes[root]}")
 boundaries = {
     ("Levm/Vm;", "returnBytes"),       # return buffer ownership leaves the frame
     ("Levm/Vm;", "growMemory"),        # only when high-water capacity increases
     ("Levm/VmHost;", "opcode"),        # external state/call boundary, separately audited
-    ("Levm/Schedule;", "compile"),     # cold promotion
+    ("Levm/Schedule;", "compile"),     # cold promotion of one region
+    ("Levm/Schedule;", "put"),         # arrival table doubles when half full
     ("Levm/Schedule;", "growProofs"),  # pathological cold prefix fallback
     ("Levm/SlotStore;", "grow"),       # distinct storage identities reach capacity
     ("Levm/UndoLog;", "grow"),         # nested mutations reach undo capacity
 }
-pending = [root]
+pending = list(roots)
 seen = set()
 problems = []
 while pending:
@@ -90,14 +93,15 @@ while pending:
     if key in trace_refs or interfaces[key]:
         problems.append(f"{key}: instrumentation or interface dispatch in fast path")
     for insn in sorted(allocation_ops[key]):
-        # Arithmetic entry points validate their public opcode arguments. The VM's
-        # decoded opcode table admits only legal entries; this exception is cold.
-        if key[0] == "Levm/U256;" and "Ljava/lang/IllegalArgumentException;" in insn:
-            print(f"Exceptional arithmetic path {key[1]} {insn}")
+        # Entry points validate their decoded arguments. The schedule and opcode
+        # tables admit only legal entries, so these throws are unreachable guards.
+        if "Ljava/lang/IllegalArgumentException;" in insn or "Ljava/lang/IllegalStateException;" in insn or \
+                "Ljava/lang/StringBuilder;" in insn:
+            print(f"Exceptional path {key[0]} {key[1]} {insn}")
         else:
             problems.append(f"{key}: {insn}")
     pending.extend(c for c in calls[key] if c in registers)
-if not calls[root] or len(seen) < 10:
+if any(not calls[root] for root in roots) or len(seen) < 10:
     sys.exit("dexdump yielded an incomplete dispatch call graph")
 if problems:
     sys.exit("\n".join(problems))

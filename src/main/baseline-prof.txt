@@ -1,5 +1,10 @@
-HSPLevm/Vm;->dispatchFast(Levm/Schedule;)Z
+HSPLevm/Vm;->tier1(Levm/Schedule;)I
+HSPLevm/Vm;->interpretFast(Levm/Schedule;)I
+HSPLevm/Vm;->slow(Levm/Schedule;III)I
 HSPLevm/Vm;->ordinary(IIII)Z
+HSPLevm/Vm;->storage(II)Z
+HSPLevm/Schedule;->arrive(II)I
+HSPLevm/Schedule;->compile(I)I
 HSPLevm/U256;->binary(I[JII)V
 HSPLevm/U256;->ternary(I[JIII)V
 HSPLevm/Keccak;->hash([BII[JI)V

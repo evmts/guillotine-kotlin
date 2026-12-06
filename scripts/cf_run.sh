@@ -21,7 +21,11 @@ EEST_URL=$("$CFBOX" sign --hours 24 cache/guillotine-eest-v21.0.3.tzst)
 GUIL_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-guillotine-bins.tzst)
 W45_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-workloads-45.tzst)
 
-exec "$CFBOX" run --cpu 4 --r2 \
+# CF_ADD names one git-ignored path to upload as well, e.g. a baseline source tree for an A/B run.
+ADD=()
+if [[ -n "${CF_ADD:-}" ]]; then ADD=(--add "$CF_ADD"); fi
+
+exec "$CFBOX" run --cpu 4 --r2 ${ADD[@]+"${ADD[@]}"} \
   --env "KT_URL=$KT_URL" \
   --env "EEST_URL=$EEST_URL" \
   --env "GUIL_URL=$GUIL_URL" \

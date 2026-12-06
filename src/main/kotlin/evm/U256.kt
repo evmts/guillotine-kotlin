@@ -1,9 +1,7 @@
 package evm
 
 import java.lang.Long.compareUnsigned
-import java.lang.Long.divideUnsigned
 import java.lang.Long.numberOfLeadingZeros
-import java.lang.Long.remainderUnsigned
 
 private const val MASK32 = 0xffff_ffffL
 private const val RADIX = 0x1_0000_0000L
@@ -106,8 +104,8 @@ class U256 {
         if (!leftNegative && !rightNegative &&
             (words[top + 1] or words[top + 2] or words[top + 3] or
                 words[next + 1] or words[next + 2] or words[next + 3]) == 0L) {
-            words[next] = if (remainder) remainderUnsigned(words[top], words[next])
-                          else divideUnsigned(words[top], words[next])
+            val quotient = udiv(words[top], words[next])
+            words[next] = if (remainder) words[top] - quotient * words[next] else quotient
             return
         }
         copy(words, top, wide, 0)
@@ -139,7 +137,7 @@ class U256 {
             var rem = 0L
             for (i in un - 1 downTo 0) {
                 val numerator = (rem shl 32) or u[i]
-                val digit = divideUnsigned(numerator, v[0])
+                val digit = udiv(numerator, v[0])
                 q[i] = digit
                 rem = numerator - digit * v[0]
             }
@@ -156,7 +154,7 @@ class U256 {
             val hi = u[j + vn]
             val lo = u[j + vn - 1]
             val numerator = (hi shl 32) or lo
-            var guess = if (hi == high) MASK32 else divideUnsigned(numerator, high)
+            var guess = if (hi == high) MASK32 else udiv(numerator, high)
             var rem = if (hi == high) lo + high else numerator - guess * high
             while (rem < RADIX && compareUnsigned(guess * v[vn - 2], (rem shl 32) or u[j + vn - 2]) > 0) {
                 guess--
@@ -370,6 +368,17 @@ class U256 {
                 if (w[at + i] != 0L) return 64 * (i + 1) - numberOfLeadingZeros(w[at + i])
             }
             return 0
+        }
+
+        /**
+         * Unsigned quotient. `Long.divideUnsigned` allocates BigIntegers for dividends
+         * of 2^63 and above on the OpenJDK 8 class library that Android 8 through 13 ship.
+         */
+        fun udiv(n: Long, d: Long): Long {
+            if (d < 0) return if (compareUnsigned(n, d) < 0) 0 else 1
+            if (n >= 0) return n / d
+            val q = ((n ushr 1) / d) shl 1
+            return if (compareUnsigned(n - q * d, d) >= 0) q + 1 else q
         }
 
         fun mulHighUnsigned(x: Long, y: Long): Long {

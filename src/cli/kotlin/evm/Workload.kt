@@ -6,7 +6,7 @@ internal class Workload(val doc:Map<String,Any?>) {
     private val block=doc["block"].obj().let { Block(it.q("number"),it.q("timestamp"),it.q("coinbase"),
         it.q("basefee"),it.q("prevrandao"),it.q("gas_limit"),it.q("chain_id")) }
     fun world(policy:Int, profile:Profile? = null, fusionEnabled:Boolean = true):World {
-        val w=if (profile==null) World(forkId(fork),block,policy,fusionEnabled) else object: World(forkId(fork),block,policy,fusionEnabled) {
+        val w=if (profile==null) World(forkId(fork),block,policy,fusionEnabled) else object: World(forkId(fork),block,policy,fusionEnabled,true) {
             override fun precompile(id:Int,input:ByteArray,gas:Long):PrecompileResult? {
                 val result=super.precompile(id,input,gas)
                 if(result!=null) profile.pre[id]++
