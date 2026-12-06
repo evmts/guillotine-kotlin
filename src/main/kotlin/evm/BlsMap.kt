@@ -8,8 +8,9 @@ internal object BlsMap {
     private val fp = c.fp
     private val f2 = c.f2
     private fun table(vararg hex: String): LongArray {
-        val out = LongArray(hex.size * 12)
-        for (i in hex.indices) System.arraycopy(fp.constant(hexInt(hex[i])), 0, out, i * 12, 12)
+        val n = fp.w
+        val out = LongArray(hex.size * n)
+        for (i in hex.indices) System.arraycopy(fp.constant(hexInt(hex[i])), 0, out, i * n, n)
         return out
     }
     private val g1k1 = table(
@@ -181,9 +182,9 @@ internal object BlsMap {
 
     fun g1(input: ByteArray): ByteArray {
         val s = Arena.get()
-        val u = s.take(12)
-        val q = s.take(24)
-        val p = s.take(36)
+        val u = s.take(fp.w)
+        val q = s.take(2 * fp.w)
+        val p = s.take(3 * fp.w)
         c.readField(s, u, input, 0)
         swu(s, fp, q, u, g1A, g1B, g1Z)
         if (iso(s, fp, q, g1k1, g1k2, g1k3, g1k4)) {
@@ -195,11 +196,11 @@ internal object BlsMap {
 
     fun g2(input: ByteArray): ByteArray {
         val s = Arena.get()
-        val u = s.take(24)
-        val q = s.take(48)
-        val p = s.take(72)
+        val u = s.take(f2.w)
+        val q = s.take(2 * f2.w)
+        val p = s.take(3 * f2.w)
         c.readField(s, u, input, 0)
-        c.readField(s, u + 12, input, 64)
+        c.readField(s, u + fp.w, input, 64)
         swu(s, f2, q, u, g2A, g2B, g2Z)
         if (iso(s, f2, q, g2k1, g2k2, g2k3, g2k4)) {
             c.g2.fromAffine(s, p, q)

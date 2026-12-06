@@ -48,34 +48,44 @@ object CryptoChecks {
             hexInt("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001"),
             hexInt("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab"))
         val s = Arena()
-        for (p in moduli) {
-            val f = Fp(p)
-            val len = 4 * f.w
-            val a = s.take(f.w); val b = s.take(f.w); val r = s.take(f.w)
-            val out = ByteArray(len)
-            fun put(at: Int, v: BigInteger) = check(f.read(s, at, v.fixed(len), 0, len))
-            fun get(at: Int): BigInteger { out.fill(0); f.write(s, at, out, 0, len); return BigInteger(1, out) }
+        for (p in moduli) for (bits in intArrayOf(32, Fp.defaultBits(p))) {
+            val f = Fp(p, bits)
+            val len = if (p.bitLength() > 256) 48 else 32
+            val a = s.take(f.w); val b = s.take(f.w); val r = s.take(f.w); val k = s.take(f.w)
+            val out = ByteArray(len + 3)
+            fun put(at: Int, v: BigInteger) = check(f.read(s, at, byteArrayOf(7) + v.fixed(len), 1, len))
+            fun get(at: Int): BigInteger { out.fill(0); f.write(s, at, out, 2, len); check(out[0].toInt() == 0 && out[1].toInt() == 0 && out[len + 2].toInt() == 0); return BigInteger(1, out.copyOfRange(2, len + 2)) }
             val edge = listOf(ZERO, ONE, TWO, p - ONE, p - TWO, p.shiftRight(1), ONE.shiftLeft(p.bitLength() - 1))
             val maximum = ONE.shiftLeft(8 * len) - ONE
             check(!f.read(s, a, p.fixed(len), 0, len) && !f.read(s, a, (p + ONE).fixed(len), 0, len) &&
                 !f.read(s, a, maximum.fixed(len), 0, len))
-            for (round in 0 until 400) {
+            check(f.read(s, a, byteArrayOf(0, 1), 0, len) && get(a) == ONE.shiftLeft(8 * (len - 2)))
+            for (round in 0 until 600) {
                 val x = if (round < 49) edge[round / 7] else below(p)
                 val y = if (round < 49) edge[round % 7] else below(p)
                 put(a, x); put(b, y)
                 check(get(a) == x)
-                f.mul(s, r, a, b); check(get(r) == x * y % p) { "mul $p $x $y" }
-                f.sqr(s, r, a); check(get(r) == x * x % p)
+                f.mul(s, r, a, b); check(get(r) == x * y % p) { "mul $p $bits $x $y" }
+                f.sqr(s, r, a); check(get(r) == x * x % p) { "sqr $p $bits $x" }
                 f.add(s, r, a, b); check(get(r) == (x + y) % p) { "add $p $x $y" }
                 f.sub(s, r, a, b); check(get(r) == (x - y).mod(p)) { "sub $p $x $y" }
                 f.neg(s, r, a); check(get(r) == x.negate().mod(p))
                 f.copy(s, r, a); f.mul(s, r, r, r); check(get(r) == x * x % p)
+                f.copy(s, r, a); f.sqr(s, r, r); check(get(r) == x * x % p)
                 f.copy(s, r, b); f.add(s, r, a, r); check(get(r) == (x + y) % p)
                 f.copy(s, r, b); f.sub(s, r, a, r); check(get(r) == (x - y).mod(p))
                 check(f.sgn0(s, a) == x.testBit(0) && f.largest(s, a) == (x.shiftLeft(1) > p))
+                f.scalar(s, k, a)
+                var packed = ZERO
+                for (i in f.scalarLimbs - 1 downTo 0) packed = packed.shiftLeft(32).or(BigInteger.valueOf(s.m[k + i]))
+                check(packed == x)
+                f.inv(s, r, a)
+                check(get(r) == if (x.signum() == 0) ZERO else x.modInverse(p)) { "inv $p $bits $x" }
+                f.copy(s, r, a); f.inv(s, r, r)
+                check(get(r) == if (x.signum() == 0) ZERO else x.modInverse(p))
                 if (round % 8 == 0) {
-                    f.inv(s, r, a)
-                    check(get(r) == if (x.signum() == 0) ZERO else x.modInverse(p)) { "inv $p $x" }
+                    f.invFermat(s, r, a)
+                    check(get(r) == if (x.signum() == 0) ZERO else x.modInverse(p)) { "fermat $p $x" }
                     if (p.testBit(1)) {
                         val residue = x.signum() == 0 || x.modPow(p.shiftRight(1), p) == ONE
                         val found = f.sqrt(s, r, a)

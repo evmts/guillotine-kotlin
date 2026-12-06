@@ -7,8 +7,9 @@ internal object Kzg {
     private val c = Bls12
     private val fp = c.fp
     private val fr = Fp(c.order)
+    private val n = fp.w
     private val base: LongArray by lazy {
-        c.g1.baseTable(c.generator.copyOfRange(0, 12), c.generator.copyOfRange(12, 24))
+        c.g1.baseTable(c.generator.copyOfRange(0, n), c.generator.copyOfRange(n, 2 * n))
     }
     // The two monomial G2 points needed by the EIP-4844 single-opening verifier.
     private val generator = setupPoint("93e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8")
@@ -21,14 +22,14 @@ internal object Kzg {
         bytes[0] = (bytes[0].toInt() and 31).toByte()
         val s = Arena()
         val f2 = c.f2
-        val q = s.take(48)
-        check(fp.read(s, q + 12, bytes, 0, 48) && fp.read(s, q, bytes, 48, 48))
-        c.g2.rhs(s, q + 24, q)
-        check(f2.sqrt(s, q + 24, q + 24))
-        val part = if (fp.isZero(s, q + 36)) q + 24 else q + 36
-        if (fp.largest(s, part) != high) f2.neg(s, q + 24, q + 24)
+        val q = s.take(4 * n)
+        check(fp.read(s, q + n, bytes, 0, 48) && fp.read(s, q, bytes, 48, 48))
+        c.g2.rhs(s, q + 2 * n, q)
+        check(f2.sqrt(s, q + 2 * n, q + 2 * n))
+        val part = if (fp.isZero(s, q + 3 * n)) q + 2 * n else q + 3 * n
+        if (fp.largest(s, part) != high) f2.neg(s, q + 2 * n, q + 2 * n)
         check(c.g2.onCurve(s, q) && c.pairing.inG2(s, q))
-        return s.m.copyOfRange(q, q + 48)
+        return s.m.copyOfRange(q, q + 4 * n)
     }
 
     /** Reads a compressed G1 point into affine limbs. False for infinity. */
@@ -44,9 +45,9 @@ internal object Kzg {
             return false
         }
         require(canonical)
-        c.g1.rhs(s, r + 12, r)
-        require(fp.sqrt(s, r + 12, r + 12))
-        if (fp.largest(s, r + 12) != (flags and 32 != 0)) fp.neg(s, r + 12, r + 12)
+        c.g1.rhs(s, r + n, r)
+        require(fp.sqrt(s, r + n, r + n))
+        if (fp.largest(s, r + n) != (flags and 32 != 0)) fp.neg(s, r + n, r + n)
         require(c.inG1(s, r))
         return true
     }
@@ -58,11 +59,11 @@ internal object Kzg {
         versioned[0] = 1
         for (i in versioned.indices) require(versioned[i] == input[i])
         val s = Arena.get()
-        val z = s.take(8)
-        val y = s.take(8)
-        val commitment = s.take(24)
-        val proof = s.take(24)
-        val sum = s.take(36)
+        val z = s.take(fr.w)
+        val y = s.take(fr.w)
+        val commitment = s.take(2 * n)
+        val proof = s.take(2 * n)
+        val sum = s.take(3 * n)
         val pairs = s.take(2 * c.pairing.pairSize)
         require(fr.read(s, z, input, 32, 32) and fr.read(s, y, input, 64, 32))
         val hasCommitment = decompress(s, commitment, input, 96)
@@ -70,21 +71,21 @@ internal object Kzg {
         // e(C - [y]G, G2) = e(proof, [tau - z]G2) rearranged so both G2 points are fixed:
         // e(C - [y]G + [z]proof, G2) e(-proof, [tau]G2) = 1.
         fr.neg(s, y, y)
-        fr.raw(s, y, y)
-        fr.raw(s, z, z)
+        fr.scalar(s, y, y)
+        fr.scalar(s, z, z)
         if (hasProof) c.g1.fromAffine(s, sum, proof) else c.g1.setInfinity(s, sum)
         c.g1.mulBase(s, sum, y, base, z, sum, 8)
         if (hasCommitment) c.g1.addMixed(s, sum, sum, commitment)
         var used = 0
         if (c.g1.toAffine(s, pairs, sum)) {
-            System.arraycopy(generator, 0, s.m, pairs + 24, 48)
+            System.arraycopy(generator, 0, s.m, pairs + 2 * n, 4 * n)
             used++
         }
         if (hasProof) {
             val pair = pairs + used * c.pairing.pairSize
             fp.copy(s, pair, proof)
-            fp.neg(s, pair + 12, proof + 12)
-            System.arraycopy(monomial, 0, s.m, pair + 24, 48)
+            fp.neg(s, pair + n, proof + n)
+            System.arraycopy(monomial, 0, s.m, pair + 2 * n, 4 * n)
             used++
         }
         require(c.pairing.check(s, pairs, used))

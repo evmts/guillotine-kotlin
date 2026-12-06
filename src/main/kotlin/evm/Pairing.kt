@@ -264,22 +264,118 @@ internal class Pairing(
         f2.conj(s, r + 2 * e2, q + 2 * e2)
     }
 
-    /** Sparse line with coefficients for yP, xP and the constant term. */
-    private fun line(s: Arena, out: Int, a: Int, b: Int, c: Int) {
-        val m = s.m
-        for (i in 0 until e12) m[out + i] = 0L
-        if (mType) {
-            f2.copy(s, out, c)
-            f2.copy(s, out + e2, b)
-            f2.copy(s, out + 4 * e2, a)
-        } else {
-            f2.copy(s, out, a)
-            f2.copy(s, out + 3 * e2, b)
-            f2.copy(s, out + 4 * e2, c)
-        }
+    /** r = a (x + y v) for a sparse Fp6 multiplier. */
+    private fun mul6Sparse(s: Arena, r: Int, a: Int, x: Int, y: Int) {
+        val t = s.take(5 * e2)
+        val v0 = t
+        val v1 = t + e2
+        val t0 = t + 2 * e2
+        val t1 = t + 3 * e2
+        val t2 = t + 4 * e2
+        f2.mul(s, v0, a, x)
+        f2.mul(s, v1, a + e2, y)
+        f2.add(s, t0, a, a + e2)
+        f2.add(s, t1, x, y)
+        f2.mul(s, t0, t0, t1)
+        f2.sub(s, t0, t0, v0)
+        f2.sub(s, t0, t0, v1)
+        f2.mul(s, t1, a + 2 * e2, y)
+        mulXi(s, t1, t1)
+        f2.mul(s, t2, a + 2 * e2, x)
+        f2.add(s, r, v0, t1)
+        f2.copy(s, r + e2, t0)
+        f2.add(s, r + 2 * e2, v1, t2)
+        s.sp = t
     }
 
-    private fun doubleStep(s: Arena, pair: Int, out: Int) {
+    /**
+     * f *= line, where the line has coefficients [la] for yP, [lb] for xP and
+     * the constant [lc]. On a D-type twist they sit at w^0, w^1, w^3; on an
+     * M-type twist (after scaling by w^3) at w^3, w^2, w^0.
+     */
+    private fun mulLine(s: Arena, f: Int, la: Int, lb: Int, lc: Int) {
+        val t = s.take(3 * e6 + e2)
+        val v0 = t
+        val v1 = t + e6
+        val t0 = t + 2 * e6
+        val sum = t + 3 * e6
+        add6(s, t0, f, f + e6)
+        f2.add(s, sum, la, lb)
+        if (mType) {
+            mul6Sparse(s, v0, f, lc, lb)
+            for (i in 0 until 3) f2.mul(s, v1 + i * e2, f + e6 + i * e2, la)
+            mulV6(s, v1, v1)
+            mul6Sparse(s, t0, t0, lc, sum)
+        } else {
+            for (i in 0 until 3) f2.mul(s, v0 + i * e2, f + i * e2, la)
+            mul6Sparse(s, v1, f + e6, lb, lc)
+            mul6Sparse(s, t0, t0, sum, lc)
+        }
+        sub6(s, t0, t0, v0)
+        sub6(s, t0, t0, v1)
+        mulV6(s, v1, v1)
+        add6(s, f, v0, v1)
+        copyRun(s, f + e6, t0, e6)
+        s.sp = t
+    }
+
+    /** Granger-Scott squaring, valid in the cyclotomic subgroup. */
+    private fun cyclotomicSquare(s: Arena, r: Int, a: Int) {
+        val t = s.take(9 * e2)
+        fun fp4(out: Int, x: Int, y: Int) {
+            // (x + y s)^2 with s^2 = xi: out = x^2 + xi y^2, out + e2 = 2xy.
+            val tmp = t + 6 * e2
+            val u = t + 7 * e2
+            val v = t + 8 * e2
+            f2.mul(s, tmp, x, y)
+            f2.add(s, u, x, y)
+            mulXi(s, v, y)
+            f2.add(s, v, v, x)
+            f2.mul(s, u, u, v)
+            f2.sub(s, u, u, tmp)
+            mulXi(s, v, tmp)
+            f2.sub(s, out, u, v)
+            f2.add(s, out + e2, tmp, tmp)
+        }
+        val z0 = a
+        val z4 = a + e2
+        val z3 = a + 2 * e2
+        val z2 = a + 3 * e2
+        val z1 = a + 4 * e2
+        val z5 = a + 5 * e2
+        fp4(t, z0, z1)
+        fp4(t + 2 * e2, z2, z3)
+        fp4(t + 4 * e2, z4, z5)
+        val t0 = t
+        val t1 = t + e2
+        val t2 = t + 2 * e2
+        val t3 = t + 3 * e2
+        val t4 = t + 4 * e2
+        val t5 = t + 5 * e2
+        val tmp = t + 6 * e2
+        fun minus(out: Int, x: Int, z: Int) {
+            // 3x - 2z
+            f2.sub(s, tmp, x, z)
+            f2.add(s, tmp, tmp, tmp)
+            f2.add(s, out, tmp, x)
+        }
+        fun plus(out: Int, x: Int, z: Int) {
+            // 3x + 2z
+            f2.add(s, tmp, x, z)
+            f2.add(s, tmp, tmp, tmp)
+            f2.add(s, out, tmp, x)
+        }
+        minus(r, t0, z0)
+        plus(r + 4 * e2, t1, z1)
+        mulXi(s, t5, t5)
+        plus(r + 3 * e2, t5, z2)
+        minus(r + 2 * e2, t4, z3)
+        minus(r + e2, t2, z4)
+        plus(r + 5 * e2, t3, z5)
+        s.sp = t
+    }
+
+    private fun doubleStep(s: Arena, pair: Int, f: Int) {
         val xp = pair
         val yp = pair + n
         val x = pair + 6 * n
@@ -326,11 +422,11 @@ internal class Pairing(
         f2.dbl(s, c, c)
         f2.sub(s, y, d, c)
         f2.copy(s, x, a)
-        line(s, out, la, lb, lc)
+        mulLine(s, f, la, lb, lc)
         s.sp = t
     }
 
-    private fun addStep(s: Arena, pair: Int, q: Int, out: Int) {
+    private fun addStep(s: Arena, pair: Int, q: Int, f: Int) {
         val xp = pair
         val yp = pair + n
         val x = pair + 6 * n
@@ -371,7 +467,7 @@ internal class Pairing(
         f2.mul(s, hhh, y, hhh)
         f2.sub(s, y, v, hhh)
         f2.copy(s, x, zz)
-        line(s, out, la, lb, lc)
+        mulLine(s, f, la, lb, lc)
         s.sp = t
     }
 
@@ -379,7 +475,7 @@ internal class Pairing(
         val t = s.take(e12)
         copyRun(s, t, a, e12)
         for (bit in 62 - java.lang.Long.numberOfLeadingZeros(seed) downTo 0) {
-            sqr12(s, t, t)
+            cyclotomicSquare(s, t, t)
             if ((seed ushr bit) and 1L != 0L) mul12(s, t, t, a)
         }
         if (negative) conj12(s, r, t) else copyRun(s, r, t, e12)
@@ -419,18 +515,18 @@ internal class Pairing(
             conj12(s, y4, y4)
             mul12(s, y6, fu3, fu3p)
             conj12(s, y6, y6)
-            sqr12(s, t0, y6)
+            cyclotomicSquare(s, t0, y6)
             mul12(s, t0, t0, y4)
             mul12(s, t0, t0, y5)
             mul12(s, t1, y3, y5)
             mul12(s, t1, t1, t0)
             mul12(s, t0, t0, y2)
-            sqr12(s, t1, t1)
+            cyclotomicSquare(s, t1, t1)
             mul12(s, t1, t1, t0)
-            sqr12(s, t1, t1)
+            cyclotomicSquare(s, t1, t1)
             mul12(s, t0, t1, y1)
             mul12(s, t1, t1, y0)
-            sqr12(s, t0, t0)
+            cyclotomicSquare(s, t0, t0)
             mul12(s, f, t0, t1)
         } else {
             // f^((x-1)^2 (x+p) (x^2+p^2-1) + 3), three times the hard exponent.
@@ -451,7 +547,7 @@ internal class Pairing(
             mul12(s, c, c, u)
             conj12(s, u, b)
             mul12(s, c, c, u)
-            sqr12(s, u, f)
+            cyclotomicSquare(s, u, f)
             mul12(s, u, u, f)
             mul12(s, f, c, u)
         }
@@ -461,33 +557,28 @@ internal class Pairing(
     /** True when the product of pairings over [count] contiguous pair blocks is one. */
     fun check(s: Arena, pairs: Int, count: Int): Boolean {
         if (count == 0) return true
-        val t = s.take(2 * e12 + 2 * e2)
+        val t = s.take(e12 + 2 * e2)
         val f = t
-        val l = t + e12
-        val q1 = t + 2 * e12
+        val q1 = t + e12
         for (i in 0 until count) g2.fromAffine(s, pairs + i * pairSize + 6 * n, pairs + i * pairSize + 2 * n)
         one12(s, f)
         for (bit in loop.bitLength() - 2 downTo 0) {
             sqr12(s, f, f)
             for (i in 0 until count) {
-                doubleStep(s, pairs + i * pairSize, l)
-                mul12(s, f, f, l)
+                doubleStep(s, pairs + i * pairSize, f)
             }
             if (loop.testBit(bit)) for (i in 0 until count) {
                 val pair = pairs + i * pairSize
-                addStep(s, pair, pair + 2 * n, l)
-                mul12(s, f, f, l)
+                addStep(s, pair, pair + 2 * n, f)
             }
         }
         if (bn) for (i in 0 until count) {
             val pair = pairs + i * pairSize
             psi(s, q1, pair + 2 * n)
-            addStep(s, pair, q1, l)
-            mul12(s, f, f, l)
+            addStep(s, pair, q1, f)
             psi(s, q1, q1)
             f2.neg(s, q1 + e2, q1 + e2)
-            addStep(s, pair, q1, l)
-            mul12(s, f, f, l)
+            addStep(s, pair, q1, f)
         }
         if (negative) conj12(s, f, f)
         finalExponentiation(s, f)

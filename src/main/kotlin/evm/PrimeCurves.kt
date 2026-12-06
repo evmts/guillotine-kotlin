@@ -42,35 +42,33 @@ internal object Signatures {
         val v = if (input.size > 63) input[63].toInt() else 0
         if (high != 0 || (v != 27 && v != 28)) return EMPTY_PRECOMPILE_BYTES
         val s = Arena.get()
-        val r = s.take(8)
-        val sig = s.take(8)
-        val z = s.take(8)
-        val u1 = s.take(8)
-        val u2 = s.take(8)
-        val point = s.take(24)
-        val affine = s.take(16)
+        val w = sp.w
+        val r = s.take(w)
+        val sig = s.take(w)
+        val z = s.take(w)
+        val u1 = s.take(w)
+        val u2 = s.take(w)
+        val point = s.take(3 * w)
+        val affine = s.take(2 * w)
         if (!sn.read(s, r, input, 64, 32) || sn.isZero(s, r)) return EMPTY_PRECOMPILE_BYTES
         if (!sn.read(s, sig, input, 96, 32) || sn.isZero(s, sig)) return EMPTY_PRECOMPILE_BYTES
         sn.readReduced(s, z, input, 0, 32)
         sp.read(s, point, input, 64, 32)
-        sp.sqr(s, affine, point)
-        sp.mul(s, affine, affine, point)
-        sp.load(s, affine + 8, seven)
-        sp.add(s, affine, affine, affine + 8)
-        if (!sp.sqrt(s, point + 8, affine)) return EMPTY_PRECOMPILE_BYTES
-        if (sp.sgn0(s, point + 8) == (v == 27)) sp.neg(s, point + 8, point + 8)
-        sp.one(s, point + 16)
+        secp.rhs(s, affine, point)
+        if (!sp.sqrt(s, point + w, affine)) return EMPTY_PRECOMPILE_BYTES
+        if (sp.sgn0(s, point + w) == (v == 27)) sp.neg(s, point + w, point + w)
+        sp.one(s, point + 2 * w)
         sn.inv(s, r, r)
         sn.mul(s, u1, z, r)
         sn.neg(s, u1, u1)
         sn.mul(s, u2, sig, r)
-        sn.raw(s, u1, u1)
-        sn.raw(s, u2, u2)
+        sn.scalar(s, u1, u1)
+        sn.scalar(s, u2, u2)
         secp.mulBase(s, point, u1, secpBase, u2, point, 8)
         if (!secp.toAffine(s, affine, point)) return EMPTY_PRECOMPILE_BYTES
         val encoded = s.bytes
         sp.write(s, affine, encoded, 0, 32)
-        sp.write(s, affine + 8, encoded, 32, 32)
+        sp.write(s, affine + w, encoded, 32, 32)
         val out = ByteArray(32)
         s.keccak.hash(encoded, 0, 64, out, 0)
         out.fill(0, 0, 12)
@@ -80,32 +78,34 @@ internal object Signatures {
     fun p256Verify(input: ByteArray): ByteArray {
         if (input.size != 160) return EMPTY_PRECOMPILE_BYTES
         val s = Arena.get()
-        val r = s.take(8)
-        val sig = s.take(8)
-        val z = s.take(8)
-        val u1 = s.take(8)
-        val u2 = s.take(8)
-        val point = s.take(24)
-        val affine = s.take(16)
+        val w = pp.w
+        val r = s.take(w)
+        val sig = s.take(w)
+        val z = s.take(w)
+        val u1 = s.take(w)
+        val u2 = s.take(w)
+        val point = s.take(3 * w)
+        val affine = s.take(2 * w)
         if (!pn.read(s, r, input, 32, 32) || pn.isZero(s, r)) return EMPTY_PRECOMPILE_BYTES
         if (!pn.read(s, sig, input, 64, 32) || pn.isZero(s, sig)) return EMPTY_PRECOMPILE_BYTES
-        if (!pp.read(s, affine, input, 96, 32) || !pp.read(s, affine + 8, input, 128, 32) ||
+        if (!pp.read(s, affine, input, 96, 32) || !pp.read(s, affine + w, input, 128, 32) ||
             !p256.onCurve(s, affine)) return EMPTY_PRECOMPILE_BYTES
         pn.readReduced(s, z, input, 0, 32)
         pn.inv(s, sig, sig)
         pn.mul(s, u1, z, sig)
         pn.mul(s, u2, r, sig)
-        pn.raw(s, u1, u1)
-        pn.raw(s, u2, u2)
+        pn.scalar(s, u1, u1)
+        pn.scalar(s, u2, u2)
         p256.fromAffine(s, point, affine)
         p256.mulBase(s, point, u1, p256Base, u2, point, 8)
         if (!p256.toAffine(s, affine, point)) return EMPTY_PRECOMPILE_BYTES
+        // The affine x is below p < 2n, so one subtraction reduces it modulo n.
         pp.raw(s, u1, affine)
         pn.reduceRaw(s, u1)
         pn.raw(s, u2, r)
         val m = s.m
         var difference = 0L
-        for (i in 0 until 8) difference = difference or (m[u1 + i] xor m[u2 + i])
+        for (i in 0 until w) difference = difference or (m[u1 + i] xor m[u2 + i])
         return if (difference == 0L) booleanWord(true) else EMPTY_PRECOMPILE_BYTES
     }
 }
