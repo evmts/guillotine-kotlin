@@ -206,9 +206,16 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
     /** A PUSH immediate below 2^24, or -1. */
     private fun small(pc: Int): Int {
         val width = byteAt(pc) - 0x5f
-        if (width == 0) return 0
-        readWord(bytes, pc + 1, width, scratch, 0)
-        return if (scratch[1] or scratch[2] or scratch[3] == 0L && scratch[0] in 0..0xffffffL) scratch[0].toInt() else -1
+        val end = pc + 1 + width
+        if (end > bytes.size) {
+            readWord(bytes, pc + 1, width, scratch, 0)
+            return if (scratch[1] or scratch[2] or scratch[3] == 0L && scratch[0] in 0..0xffffffL) scratch[0].toInt() else -1
+        }
+        var at = pc + 1
+        while (at < end - 3) if (bytes[at++].toInt() != 0) return -1
+        var value = 0
+        while (at < end) value = (value shl 8) or byteAt(at++)
+        return value
     }
 
     // Block under construction.
@@ -311,7 +318,8 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
                 return width + 2
             }
             // c - folded: PUSH c PUSH a PUSH b SHL SUB, optionally consumed by AND.
-            val shifted = foldShift(next, table)
+            val pushes = second in 0x5f..0x7f
+            val shifted = if (pushes && opAt(after(next)) in 0x5f..0x7f) foldShift(next, table) else -1
             if (shifted > 0 && opAt(shifted) == 0x03) {
                 readWord(bytes, pc + 1, width, scratch, 0)
                 // SUB computes top - next = (a << b) - c.
@@ -330,7 +338,7 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
                 mark(pc, first, if (masks) T1.FOLDAND else T1.FOLD)
                 return at - pc
             }
-            val plain = foldShift(pc, table)
+            val plain = if (pushes && opAt(after(next)) == 0x1b) foldShift(pc, table) else -1
             if (plain > 0) {
                 var at = pc
                 while (at < plain) { charge(at, table); at = after(at) }
@@ -589,32 +597,43 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
         jumps = LongArray((bytes.size + 63) ushr 6)
     }
 
+    /**
+     * Is [target] an instruction boundary? Walking backward, bit k of `landing` says
+     * whether decoding from the position k + 1 bytes ahead reaches [target] exactly.
+     * No instruction is longer than 33 bytes, so every 33 consecutive positions hold
+     * a true boundary: once 33 neighbours agree, their answer is the truth.
+     */
     fun prove(target: Int): Boolean {
         if (target < prefix) return jumps[target ushr 6] and (1L shl target) != 0L
-        var pc = target
-        var attempts = 0
-        var record = false
-        while (pc > prefix) {
-            if (++attempts > 16) {
-                pc = prefix
-                if (jumps.isEmpty()) growProofs()
-                record = true
-                break
+        var landing = 1L
+        var run = 0
+        var last = -1L
+        var i = target - 1
+        val limit = maxOf(prefix, target - 768)
+        while (i >= limit) {
+            val byte = byteAt(i)
+            val length = if (byte in 0x60..0x7f) byte - 0x5e else 1
+            val lands = (landing ushr (length - 1)) and 1L
+            if (i == prefix) return lands == 1L
+            if (lands == last) {
+                if (++run == 33) return lands == 1L
+            } else {
+                last = lands
+                run = 1
             }
-            var back = 1
-            val reach = minOf(pc, 32)
-            while (back <= reach && byteAt(pc - back) !in (0x5f + back)..0x7f) back++
-            if (back > reach) break
-            pc = maxOf(prefix, pc - back)
+            landing = (landing shl 1) or lands
+            i--
         }
+        if (target == prefix) return true
+        // Adversarial code: decode forward once and remember every JUMPDEST on the way.
+        if (jumps.isEmpty()) growProofs()
+        var pc = prefix
         while (pc < target) {
             val byte = byteAt(pc)
-            if (record && byte == 0x5b) {
-                jumps[pc ushr 6] = jumps[pc ushr 6] or (1L shl pc)
-            }
+            if (byte == 0x5b) jumps[pc ushr 6] = jumps[pc ushr 6] or (1L shl pc)
             pc += if (byte in 0x60..0x7f) byte - 0x5e else 1
         }
-        if (record) prefix = minOf(pc, bytes.size)
+        prefix = minOf(pc, bytes.size)
         return pc == target
     }
 
@@ -628,13 +647,27 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
             out[at + 1] = 0
             out[at + 2] = 0
             out[at + 3] = 0
-            val available = minOf(width, data.size - pos)
-            var i = 0
-            while (i < available) {
-                val shift = width - i - 1
-                val limb = at + (shift ushr 3)
-                out[limb] = out[limb] or ((data[pos + i].toLong() and 255) shl ((shift and 7) * 8))
-                i++
+            if (width <= 0) return
+            if (pos < 0 || width > data.size - pos) {
+                val available = minOf(width, data.size - pos)
+                var i = 0
+                while (i < available) {
+                    val shift = width - i - 1
+                    val limb = at + (shift ushr 3)
+                    out[limb] = out[limb] or ((data[pos + i].toLong() and 255) shl ((shift and 7) * 8))
+                    i++
+                }
+                return
+            }
+            var p = pos
+            var limb = (width - 1) ushr 3
+            var count = width - (limb shl 3)
+            while (limb >= 0) {
+                var acc = 0L
+                while (count-- > 0) acc = (acc shl 8) or (data[p++].toLong() and 255)
+                out[at + limb] = acc
+                limb--
+                count = 8
             }
         }
     }

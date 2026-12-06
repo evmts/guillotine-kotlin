@@ -21,9 +21,14 @@ parser.add_argument("--min-samples", type=int, default=7)
 parser.add_argument("--max-samples", type=int, default=41)
 parser.add_argument("--target-ms", type=int, default=250)
 parser.add_argument("--engine", default="guillotine-kotlin")
+parser.add_argument("--engines", default="", help="comma-separated engines; adds one column per label and engine")
 parser.add_argument("--json", default="build/art-suite.json")
 opt = parser.parse_args()
 labels = opt.labels.split()
+engines = list(filter(None, opt.engines.split(","))) or [opt.engine]
+# A column is one source tree run as one engine.
+columns = [(label, engine, label if len(engines) == 1 else label + "_" + (engine.replace("guillotine-kotlin", "").strip("-") or "fused"))
+           for label in labels for engine in engines]
 root = Path("/tmp/workloads")
 device = "/data/local/tmp/guillotine"
 manifest = json.loads((root / "manifest.json").read_text())["workloads"]
@@ -53,11 +58,11 @@ for work in manifest:
                    "--workload", str(root / work["file"])] + flags)
         row = {"workload": work["name"], "mode": mode, "gas": zig and zig["gas_used"],
                "zig_us": zig and zig["median_ns"] / 1e3}
-        for label in labels:
+        for tree, engine, label in columns:
             medians, lows = [], []
             for _ in range(opt.rounds):
-                r = run(["adb", "shell", "dalvikvm", "-Xss16m", "-cp", f"{device}/{label}/engine.jar", "evm.BenchKt",
-                         "--engine", opt.engine, "--mode", mode, "--workload", f"{device}/workloads/{work['file']}"] + flags)
+                r = run(["adb", "shell", "dalvikvm", "-Xss16m", "-cp", f"{device}/{tree}/engine.jar", "evm.BenchKt",
+                         "--engine", engine, "--mode", mode, "--workload", f"{device}/workloads/{work['file']}"] + flags)
                 if r is None or zig is None or any(r[k] != zig[k] for k in ("success", "gas_used", "output_hex")):
                     ok = False
                     print("MISMATCH", label, work["name"], mode, flush=True)
@@ -70,6 +75,7 @@ for work in manifest:
         print("ROW", json.dumps(row), flush=True)
 
 Path(opt.json).write_text(json.dumps(rows))
+labels = [label for _, _, label in columns]
 for mode in ("warm", "cold"):
     for label in labels:
         ratios = [r["zig_us"] / r[label + "_us"] for r in rows

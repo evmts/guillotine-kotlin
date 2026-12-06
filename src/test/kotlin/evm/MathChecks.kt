@@ -19,11 +19,26 @@ object MathChecks {
         for (a in special) {
             for (b in special) checkPair(machine, words, a, b, mask)
         }
-        repeat(600) {
+        repeat(3000) {
             val a = BigInteger(random.nextInt(257), random)
             val b = BigInteger(random.nextInt(257), random)
             val m = BigInteger(random.nextInt(257), random)
             checkPair(machine, words, a, b, m)
+        }
+        // One-limb divisors and moduli take the 128-by-64 path, including top-bit-set digits.
+        repeat(6000) {
+            val a = BigInteger(random.nextInt(257), random)
+            var b = BigInteger(random.nextInt(65), random)
+            var m = BigInteger(random.nextInt(65), random)
+            if (it % 3 == 0) { b = b.setBit(63); m = m.setBit(63) }
+            if (it % 7 == 0) b = b.or(one.shiftLeft(64).subtract(one).shiftRight(random.nextInt(8)))
+            checkPair(machine, words, a, b, m)
+            checkPair(machine, words, mask.subtract(a), b, m)
+        }
+        for (k in listOf(1L, 2L, 3L, 7L, 10L, 1000L, 65537L, (1L shl 31) - 1)) for (value in special) {
+            write(words, 0, value)
+            machine.divSmall(words, 0, k)
+            check(read(words, 0) == value / BigInteger.valueOf(k)) { "divSmall $value / $k" }
         }
 
         for (count in listOf(0, 1, 7, 8, 15, 31, 32, 63, 64, 127, 128, 191, 192, 255, 256, 257)) {

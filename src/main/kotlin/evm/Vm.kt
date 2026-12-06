@@ -220,6 +220,8 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
         skipArrival = false
         var active = observedActive
         var linear = pc != 0
+        var gas = gasLeft
+        val floor = this.floor
         val handlers = Opcodes.handlers
         val tables = Opcodes.tables[fork]
         while (pc < code.size) {
@@ -241,6 +243,7 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                         resumePc = pc
                         resumeIp = ip
                         resumeTop = top
+                        gasLeft = gas
                         return SWITCH
                     }
                 }
@@ -248,6 +251,7 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
             val meta = tables[op]
             val cost = if (meta >= 0) meta ushr 10 else 0
             if (observing) {
+                gasLeft = gas
                 stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
                 if (!active) observer!!.dispatch(this, pc, op, 0)
                 else {
@@ -257,13 +261,21 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                 }
                 observer!!.step(this, pc, op, cost, stack, (top - floor) ushr 2, if (active) 1 else 0)
             }
-            val newTop = checkOpcode(meta, top)
-            if (newTop == Int.MIN_VALUE) return FAILED
+            if (meta < 0) return failed("invalid opcode")
+            val consumed = (meta ushr 5) and 31
+            val newTop = top + 4 * ((meta and 31) - consumed)
+            if (top - floor < 4 * consumed) return failed("stack underflow")
+            if (newTop - floor > 4096) return failed("stack overflow")
+            gas -= cost
+            if (gas < 0) return failed("out of gas")
             val origin = pc++
             var readFrom = -1
             linear = true
             when (handlers[op]) {
-                1 -> return DONE
+                1 -> {
+                    gasLeft = gas
+                    return DONE
+                }
                 2 -> {
                     stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
                     val width = op - 0x5f
@@ -303,9 +315,50 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                     readFrom = newTop
                 }
                 8 -> {}
+                9 -> readFrom = newTop
+                10 -> {
+                    val b0 = stack[newTop]; val b1 = stack[newTop + 1]; val b2 = stack[newTop + 2]; val b3 = stack[newTop + 3]
+                    val s0 = t0 + b0
+                    var c = ((t0 and b0) or ((t0 or b0) and s0.inv())) ushr 63
+                    val s1 = t1 + b1 + c
+                    c = ((t1 and b1) or ((t1 or b1) and s1.inv())) ushr 63
+                    val s2 = t2 + b2 + c
+                    c = ((t2 and b2) or ((t2 or b2) and s2.inv())) ushr 63
+                    t3 = t3 + b3 + c
+                    t0 = s0; t1 = s1; t2 = s2
+                }
+                11 -> {
+                    val b0 = stack[newTop]; val b1 = stack[newTop + 1]; val b2 = stack[newTop + 2]; val b3 = stack[newTop + 3]
+                    val d0 = t0 - b0
+                    var c = ((t0.inv() and b0) or ((t0.inv() or b0) and d0)) ushr 63
+                    val d1 = t1 - b1 - c
+                    c = ((t1.inv() and b1) or ((t1.inv() or b1) and d1)) ushr 63
+                    val d2 = t2 - b2 - c
+                    c = ((t2.inv() and b2) or ((t2.inv() or b2) and d2)) ushr 63
+                    t3 = t3 - b3 - c
+                    t0 = d0; t1 = d1; t2 = d2
+                }
+                12 -> {
+                    t0 = t0 and stack[newTop]; t1 = t1 and stack[newTop + 1]
+                    t2 = t2 and stack[newTop + 2]; t3 = t3 and stack[newTop + 3]
+                }
+                13 -> {
+                    t0 = t0 or stack[newTop]; t1 = t1 or stack[newTop + 1]
+                    t2 = t2 or stack[newTop + 2]; t3 = t3 or stack[newTop + 3]
+                }
+                14 -> {
+                    t0 = t0 xor stack[newTop]; t1 = t1 xor stack[newTop + 1]
+                    t2 = t2 xor stack[newTop + 2]; t3 = t3 xor stack[newTop + 3]
+                }
+                15 -> {
+                    val r = compare(op, t3, t2, t1, t0, stack[newTop + 3], stack[newTop + 2], stack[newTop + 1], stack[newTop])
+                    t0 = if (r) 1 else 0; t1 = 0; t2 = 0; t3 = 0
+                }
                 else -> {
                     stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
+                    gasLeft = gas
                     if (!ordinary(op, origin, top, newTop)) return FAILED
+                    gas = gasLeft
                     if (op >= 0xf0) {
                         if (op == 0xf3 || op == 0xff) return DONE
                         if (suspended) {
@@ -325,19 +378,8 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
             }
             top = newTop
         }
+        gasLeft = gas
         return DONE
-    }
-
-    private fun checkOpcode(meta: Int, top: Int): Int {
-        if (meta >= 0) {
-            val consumed = (meta ushr 5) and 31
-            val next = top + 4 * ((meta and 31) - consumed)
-            if (top - floor < 4 * consumed) fail("stack underflow")
-            else if (next - floor > 4096) fail("stack overflow")
-            else if (!charge((meta ushr 10).toLong())) fail("out of gas")
-            else return next
-        } else fail("invalid opcode")
-        return Int.MIN_VALUE
     }
 
     // ---------------------------------------------------------------- Tier 1
@@ -550,16 +592,16 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                 }
                 T1.MLOAD -> {
                     if ((t1 or t2 or t3) == 0L && t0 >= 0L && t0 <= (memSize - 32).toLong()) {
-                        val m = memory
                         val o = t0.toInt()
+                        val m = memory
                         t3 = be(m, o); t2 = be(m, o + 8); t1 = be(m, o + 16); t0 = be(m, o + 24)
                         continue
                     }
                 }
                 T1.MSTORE -> {
                     if ((t1 or t2 or t3) == 0L && t0 >= 0L && t0 <= (memSize - 32).toLong()) {
-                        val m = memory
                         val o = t0.toInt()
+                        val m = memory
                         val v = top - 4
                         putBe(m, o, stack[v + 3]); putBe(m, o + 8, stack[v + 2])
                         putBe(m, o + 16, stack[v + 1]); putBe(m, o + 24, stack[v])
@@ -902,16 +944,17 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                     val i = top - (arg shl 2)
                     val x0 = stack[i]
                     if ((t1 or t2 or t3 or stack[i + 1] or stack[i + 2] or stack[i + 3]) == 0L &&
-                        t0 >= 0L && x0 >= 0L && t0 + x0 >= 0L && t0 + x0 <= (memSize - 32).toLong()) {
-                        val m = memory
+                        t0 >= 0L && x0 >= 0L && t0 < 0x20000000L && x0 < 0x20000000L && t0 + x0 <= (memSize - 32).toLong()) {
                         val o = (t0 + x0).toInt()
+                        val m = memory
                         t3 = be(m, o); t2 = be(m, o + 8); t1 = be(m, o + 16); t0 = be(m, o + 24)
                         continue
                     }
                 }
                 T1.MLOADSAR -> {
                     if ((t1 or t2 or t3) == 0L && t0 >= 0L && t0 <= (memSize - 32).toLong()) {
-                        val high = be(memory, t0.toInt())
+                        val o = t0.toInt()
+                        val high = be(memory, o)
                         t0 = high shr arg
                         t1 = high shr 63; t2 = t1; t3 = t1
                         continue
@@ -1045,55 +1088,57 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
     }
 
     private fun ordinary(op: Int, pc: Int, top: Int, result: Int): Boolean {
-        when (op) {
-            0x08, 0x09 -> math.ternary(op, stack, top, top - 4, result)
-            0x1e -> math.unary(op, stack, top)
-            in 1..11, in 0x10..0x1d -> {
-                if (op == 0x0a) {
-                    var size = 0
-                    for (i in 3 downTo 0) {
-                        val limb = stack[result + i]
-                        if (limb != 0L) {
-                            size = 8 * (i + 1) - (java.lang.Long.numberOfLeadingZeros(limb) ushr 3)
-                            break
-                        }
+        val stack = this.stack
+        when (Opcodes.kinds[op]) {
+            1 -> math.ternary(op, stack, top, top - 4, result)
+            2 -> math.unary(op, stack, top)
+            3 -> math.binary(op, stack, top, result)
+            4 -> {
+                var size = 0
+                for (i in 3 downTo 0) {
+                    val limb = stack[result + i]
+                    if (limb != 0L) {
+                        size = 8 * (i + 1) - (java.lang.Long.numberOfLeadingZeros(limb) ushr 3)
+                        break
                     }
-                    if (!charge(size * (if (fork >= Fork.SPURIOUS) 50L else 10L))) return fail("out of gas")
                 }
+                if (!charge(size * (if (fork >= Fork.SPURIOUS) 50L else 10L))) return fail("out of gas")
                 math.binary(op, stack, top, result)
             }
-            0x20 -> {
+            5 -> {
                 val size = index(stack, top - 4)
                 val offset = if (size == 0) 0 else index(stack, top)
                 if (!expand(offset, size) || !charge(6 * ((size.toLong() + 31) ushr 5))) return fail("out of gas")
                 keccak.hash(memory, offset, size, stack, result)
             }
-            0x35 -> Schedule.readWord(input, index(stack, top), 32, stack, result)
-            0x36 -> scalar(result, input.size.toLong())
-            0x37, 0x39, 0x3e, 0x5e -> if (!copy(op, top)) return false
-            0x38 -> scalar(result, code.size.toLong())
-            0x3d -> scalar(result, returnData.size.toLong())
-            0x50 -> {}
-            0x51, 0x52, 0x53 -> {
+            6 -> Schedule.readWord(input, index(stack, top), 32, stack, result)
+            7 -> scalar(result, input.size.toLong())
+            8 -> if (!copy(op, top)) return false
+            9 -> scalar(result, code.size.toLong())
+            10 -> scalar(result, returnData.size.toLong())
+            11 -> {}
+            12 -> {
                 val offset = index(stack, top)
-                val size = if (op == 0x53) 1 else 32
-                if (!expand(offset, size)) return fail("out of gas")
-                when (op) {
-                    0x51 -> Schedule.readWord(memory, offset, 32, stack, result)
-                    0x53 -> memory[offset] = stack[top - 4].toByte()
-                    else -> {
-                        for (i in 0 until 32) {
-                            val limb = stack[top - 4 + (i ushr 3)]
-                            memory[offset + 31 - i] = (limb ushr (8 * (i and 7))).toByte()
-                        }
-                    }
-                }
+                if (!expand(offset, 32)) return fail("out of gas")
+                Schedule.readWord(memory, offset, 32, stack, result)
             }
-            0x54, 0x55, 0x5c, 0x5d -> if (!storage(op, top)) return false
-            0x58 -> scalar(result, pc.toLong())
-            0x59 -> scalar(result, memSize.toLong())
-            0x5a -> scalar(result, gasLeft)
-            0xf3, 0xfd -> {
+            13 -> {
+                val offset = index(stack, top)
+                if (!expand(offset, 32)) return fail("out of gas")
+                val m = memory
+                putBe(m, offset, stack[top - 1]); putBe(m, offset + 8, stack[top - 2])
+                putBe(m, offset + 16, stack[top - 3]); putBe(m, offset + 24, stack[top - 4])
+            }
+            14 -> {
+                val offset = index(stack, top)
+                if (!expand(offset, 1)) return fail("out of gas")
+                memory[offset] = stack[top - 4].toByte()
+            }
+            15 -> if (!storage(op, top)) return false
+            16 -> scalar(result, pc.toLong())
+            17 -> scalar(result, memSize.toLong())
+            18 -> scalar(result, gasLeft)
+            19 -> {
                 val length = index(stack, top - 4)
                 val offset = if (length == 0) 0 else index(stack, top)
                 if (!expand(offset, length)) return fail("out of gas")

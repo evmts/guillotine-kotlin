@@ -31,6 +31,38 @@ internal object Opcodes {
             0x19 -> 6
             0x56, 0x57 -> 7
             0x5b -> 8
+            0x50 -> 9
+            0x01 -> 10
+            0x03 -> 11
+            0x16 -> 12
+            0x17 -> 13
+            0x18 -> 14
+            in 0x10..0x14 -> 15
+            else -> 0
+        }
+    }
+    // Dense classes for the out-of-line executor's packed-switch. Zero goes to the host.
+    val kinds = IntArray(256) { op ->
+        when (op) {
+            0x08, 0x09 -> 1
+            0x1e -> 2
+            in 0x01..0x07, 0x0b, in 0x10..0x1d -> 3
+            0x0a -> 4
+            0x20 -> 5
+            0x35 -> 6
+            0x36 -> 7
+            0x37, 0x39, 0x3e, 0x5e -> 8
+            0x38 -> 9
+            0x3d -> 10
+            0x50 -> 11
+            0x51 -> 12
+            0x52 -> 13
+            0x53 -> 14
+            0x54, 0x55, 0x5c, 0x5d -> 15
+            0x58 -> 16
+            0x59 -> 17
+            0x5a -> 18
+            0xf3, 0xfd -> 19
             else -> 0
         }
     }

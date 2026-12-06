@@ -60,8 +60,10 @@ class Keccak {
         ((b[p + 4].toLong() and 255L) shl 32) or ((b[p + 5].toLong() and 255L) shl 40) or
         ((b[p + 6].toLong() and 255L) shl 48) or (b[p + 7].toLong() shl 56)
 
-    // Lane names encode (column, row). Keep them local through all 24 rounds.
+    // Lane names encode (column, row). Two rounds per iteration alternate between two lane
+    // sets, so each lane is read once and written once per round.
     private fun permute() {
+        val state = this.state
         var a00 = state[0]
         var a10 = state[1]
         var a20 = state[2]
@@ -87,108 +89,139 @@ class Keccak {
         var a24 = state[22]
         var a34 = state[23]
         var a44 = state[24]
-        for (rc in RC) {
-            // Theta.
-            val c0 = a00 xor a01 xor a02 xor a03 xor a04
-            val c1 = a10 xor a11 xor a12 xor a13 xor a14
-            val c2 = a20 xor a21 xor a22 xor a23 xor a24
-            val c3 = a30 xor a31 xor a32 xor a33 xor a34
-            val c4 = a40 xor a41 xor a42 xor a43 xor a44
-            val d0 = c4 xor rotateLeft(c1, 1)
-            a00 = a00 xor d0
-            a01 = a01 xor d0
-            a02 = a02 xor d0
-            a03 = a03 xor d0
-            a04 = a04 xor d0
-            val d1 = c0 xor rotateLeft(c2, 1)
-            a10 = a10 xor d1
-            a11 = a11 xor d1
-            a12 = a12 xor d1
-            a13 = a13 xor d1
-            a14 = a14 xor d1
-            val d2 = c1 xor rotateLeft(c3, 1)
-            a20 = a20 xor d2
-            a21 = a21 xor d2
-            a22 = a22 xor d2
-            a23 = a23 xor d2
-            a24 = a24 xor d2
-            val d3 = c2 xor rotateLeft(c4, 1)
-            a30 = a30 xor d3
-            a31 = a31 xor d3
-            a32 = a32 xor d3
-            a33 = a33 xor d3
-            a34 = a34 xor d3
-            val d4 = c3 xor rotateLeft(c0, 1)
-            a40 = a40 xor d4
-            a41 = a41 xor d4
-            a42 = a42 xor d4
-            a43 = a43 xor d4
-            a44 = a44 xor d4
-
-            // Rho + pi form a 24-lane cycle. Move backwards to preserve each source.
-            val first = a10
-            a10 = rotateLeft(a11, 44)
-            a11 = rotateLeft(a41, 20)
-            a41 = rotateLeft(a24, 61)
-            a24 = rotateLeft(a42, 39)
-            a42 = rotateLeft(a04, 18)
-            a04 = rotateLeft(a20, 62)
-            a20 = rotateLeft(a22, 43)
-            a22 = rotateLeft(a32, 25)
-            a32 = rotateLeft(a43, 8)
-            a43 = rotateLeft(a34, 56)
-            a34 = rotateLeft(a03, 41)
-            a03 = rotateLeft(a40, 27)
-            a40 = rotateLeft(a44, 14)
-            a44 = rotateLeft(a14, 2)
-            a14 = rotateLeft(a31, 55)
-            a31 = rotateLeft(a13, 45)
-            a13 = rotateLeft(a01, 36)
-            a01 = rotateLeft(a30, 28)
-            a30 = rotateLeft(a33, 21)
-            a33 = rotateLeft(a23, 15)
-            a23 = rotateLeft(a12, 10)
-            a12 = rotateLeft(a21, 6)
-            a21 = rotateLeft(a02, 3)
-            a02 = rotateLeft(first, 1)
-
-            // Chi mutates a row in place, retaining its first two lanes for wraparound.
-            val first0 = a00
-            val second0 = a10
-            a00 = a00 xor (second0.inv() and a20)
-            a10 = a10 xor (a20.inv() and a30)
-            a20 = a20 xor (a30.inv() and a40)
-            a30 = a30 xor (a40.inv() and first0)
-            a40 = a40 xor (first0.inv() and second0)
-            val first1 = a01
-            val second1 = a11
-            a01 = a01 xor (second1.inv() and a21)
-            a11 = a11 xor (a21.inv() and a31)
-            a21 = a21 xor (a31.inv() and a41)
-            a31 = a31 xor (a41.inv() and first1)
-            a41 = a41 xor (first1.inv() and second1)
-            val first2 = a02
-            val second2 = a12
-            a02 = a02 xor (second2.inv() and a22)
-            a12 = a12 xor (a22.inv() and a32)
-            a22 = a22 xor (a32.inv() and a42)
-            a32 = a32 xor (a42.inv() and first2)
-            a42 = a42 xor (first2.inv() and second2)
-            val first3 = a03
-            val second3 = a13
-            a03 = a03 xor (second3.inv() and a23)
-            a13 = a13 xor (a23.inv() and a33)
-            a23 = a23 xor (a33.inv() and a43)
-            a33 = a33 xor (a43.inv() and first3)
-            a43 = a43 xor (first3.inv() and second3)
-            val first4 = a04
-            val second4 = a14
-            a04 = a04 xor (second4.inv() and a24)
-            a14 = a14 xor (a24.inv() and a34)
-            a24 = a24 xor (a34.inv() and a44)
-            a34 = a34 xor (a44.inv() and first4)
-            a44 = a44 xor (first4.inv() and second4)
-            a00 = a00 xor rc
+        var e00 = 0L; var e10 = 0L; var e20 = 0L; var e30 = 0L; var e40 = 0L
+        var e01 = 0L; var e11 = 0L; var e21 = 0L; var e31 = 0L; var e41 = 0L
+        var e02 = 0L; var e12 = 0L; var e22 = 0L; var e32 = 0L; var e42 = 0L
+        var e03 = 0L; var e13 = 0L; var e23 = 0L; var e33 = 0L; var e43 = 0L
+        var e04 = 0L; var e14 = 0L; var e24 = 0L; var e34 = 0L; var e44 = 0L
+        val rc = RC
+        var round = 0
+        while (round < 24) {
+            run {
+                val c0 = a00 xor a01 xor a02 xor a03 xor a04
+                val c1 = a10 xor a11 xor a12 xor a13 xor a14
+                val c2 = a20 xor a21 xor a22 xor a23 xor a24
+                val c3 = a30 xor a31 xor a32 xor a33 xor a34
+                val c4 = a40 xor a41 xor a42 xor a43 xor a44
+                val d0 = c4 xor rotateLeft(c1, 1)
+                val d1 = c0 xor rotateLeft(c2, 1)
+                val d2 = c1 xor rotateLeft(c3, 1)
+                val d3 = c2 xor rotateLeft(c4, 1)
+                val d4 = c3 xor rotateLeft(c0, 1)
+                val b00 = a00 xor d0
+                val b10 = rotateLeft(a11 xor d1, 44)
+                val b20 = rotateLeft(a22 xor d2, 43)
+                val b30 = rotateLeft(a33 xor d3, 21)
+                val b40 = rotateLeft(a44 xor d4, 14)
+                e00 = b00 xor (b10.inv() and b20) xor rc[round]
+                e10 = b10 xor (b20.inv() and b30)
+                e20 = b20 xor (b30.inv() and b40)
+                e30 = b30 xor (b40.inv() and b00)
+                e40 = b40 xor (b00.inv() and b10)
+                val b01 = rotateLeft(a30 xor d3, 28)
+                val b11 = rotateLeft(a41 xor d4, 20)
+                val b21 = rotateLeft(a02 xor d0, 3)
+                val b31 = rotateLeft(a13 xor d1, 45)
+                val b41 = rotateLeft(a24 xor d2, 61)
+                e01 = b01 xor (b11.inv() and b21)
+                e11 = b11 xor (b21.inv() and b31)
+                e21 = b21 xor (b31.inv() and b41)
+                e31 = b31 xor (b41.inv() and b01)
+                e41 = b41 xor (b01.inv() and b11)
+                val b02 = rotateLeft(a10 xor d1, 1)
+                val b12 = rotateLeft(a21 xor d2, 6)
+                val b22 = rotateLeft(a32 xor d3, 25)
+                val b32 = rotateLeft(a43 xor d4, 8)
+                val b42 = rotateLeft(a04 xor d0, 18)
+                e02 = b02 xor (b12.inv() and b22)
+                e12 = b12 xor (b22.inv() and b32)
+                e22 = b22 xor (b32.inv() and b42)
+                e32 = b32 xor (b42.inv() and b02)
+                e42 = b42 xor (b02.inv() and b12)
+                val b03 = rotateLeft(a40 xor d4, 27)
+                val b13 = rotateLeft(a01 xor d0, 36)
+                val b23 = rotateLeft(a12 xor d1, 10)
+                val b33 = rotateLeft(a23 xor d2, 15)
+                val b43 = rotateLeft(a34 xor d3, 56)
+                e03 = b03 xor (b13.inv() and b23)
+                e13 = b13 xor (b23.inv() and b33)
+                e23 = b23 xor (b33.inv() and b43)
+                e33 = b33 xor (b43.inv() and b03)
+                e43 = b43 xor (b03.inv() and b13)
+                val b04 = rotateLeft(a20 xor d2, 62)
+                val b14 = rotateLeft(a31 xor d3, 55)
+                val b24 = rotateLeft(a42 xor d4, 39)
+                val b34 = rotateLeft(a03 xor d0, 41)
+                val b44 = rotateLeft(a14 xor d1, 2)
+                e04 = b04 xor (b14.inv() and b24)
+                e14 = b14 xor (b24.inv() and b34)
+                e24 = b24 xor (b34.inv() and b44)
+                e34 = b34 xor (b44.inv() and b04)
+                e44 = b44 xor (b04.inv() and b14)
+            }
+            run {
+                val c0 = e00 xor e01 xor e02 xor e03 xor e04
+                val c1 = e10 xor e11 xor e12 xor e13 xor e14
+                val c2 = e20 xor e21 xor e22 xor e23 xor e24
+                val c3 = e30 xor e31 xor e32 xor e33 xor e34
+                val c4 = e40 xor e41 xor e42 xor e43 xor e44
+                val d0 = c4 xor rotateLeft(c1, 1)
+                val d1 = c0 xor rotateLeft(c2, 1)
+                val d2 = c1 xor rotateLeft(c3, 1)
+                val d3 = c2 xor rotateLeft(c4, 1)
+                val d4 = c3 xor rotateLeft(c0, 1)
+                val b00 = e00 xor d0
+                val b10 = rotateLeft(e11 xor d1, 44)
+                val b20 = rotateLeft(e22 xor d2, 43)
+                val b30 = rotateLeft(e33 xor d3, 21)
+                val b40 = rotateLeft(e44 xor d4, 14)
+                a00 = b00 xor (b10.inv() and b20) xor rc[round + 1]
+                a10 = b10 xor (b20.inv() and b30)
+                a20 = b20 xor (b30.inv() and b40)
+                a30 = b30 xor (b40.inv() and b00)
+                a40 = b40 xor (b00.inv() and b10)
+                val b01 = rotateLeft(e30 xor d3, 28)
+                val b11 = rotateLeft(e41 xor d4, 20)
+                val b21 = rotateLeft(e02 xor d0, 3)
+                val b31 = rotateLeft(e13 xor d1, 45)
+                val b41 = rotateLeft(e24 xor d2, 61)
+                a01 = b01 xor (b11.inv() and b21)
+                a11 = b11 xor (b21.inv() and b31)
+                a21 = b21 xor (b31.inv() and b41)
+                a31 = b31 xor (b41.inv() and b01)
+                a41 = b41 xor (b01.inv() and b11)
+                val b02 = rotateLeft(e10 xor d1, 1)
+                val b12 = rotateLeft(e21 xor d2, 6)
+                val b22 = rotateLeft(e32 xor d3, 25)
+                val b32 = rotateLeft(e43 xor d4, 8)
+                val b42 = rotateLeft(e04 xor d0, 18)
+                a02 = b02 xor (b12.inv() and b22)
+                a12 = b12 xor (b22.inv() and b32)
+                a22 = b22 xor (b32.inv() and b42)
+                a32 = b32 xor (b42.inv() and b02)
+                a42 = b42 xor (b02.inv() and b12)
+                val b03 = rotateLeft(e40 xor d4, 27)
+                val b13 = rotateLeft(e01 xor d0, 36)
+                val b23 = rotateLeft(e12 xor d1, 10)
+                val b33 = rotateLeft(e23 xor d2, 15)
+                val b43 = rotateLeft(e34 xor d3, 56)
+                a03 = b03 xor (b13.inv() and b23)
+                a13 = b13 xor (b23.inv() and b33)
+                a23 = b23 xor (b33.inv() and b43)
+                a33 = b33 xor (b43.inv() and b03)
+                a43 = b43 xor (b03.inv() and b13)
+                val b04 = rotateLeft(e20 xor d2, 62)
+                val b14 = rotateLeft(e31 xor d3, 55)
+                val b24 = rotateLeft(e42 xor d4, 39)
+                val b34 = rotateLeft(e03 xor d0, 41)
+                val b44 = rotateLeft(e14 xor d1, 2)
+                a04 = b04 xor (b14.inv() and b24)
+                a14 = b14 xor (b24.inv() and b34)
+                a24 = b24 xor (b34.inv() and b44)
+                a34 = b34 xor (b44.inv() and b04)
+                a44 = b44 xor (b04.inv() and b14)
+            }
+            round += 2
         }
         state[0] = a00
         state[1] = a10

@@ -75,7 +75,9 @@ class U256 {
             }
             else -> throw IllegalArgumentException("ternary opcode")
         }
-        divRem(wide, limbs, words, third, words, third, true)
+        if ((words[third + 1] or words[third + 2] or words[third + 3]) == 0L)
+            divByLimb(wide, limbs, words[third], words, third, true)
+        else divRem(wide, limbs, words, third, words, third, true)
     }
 
     private fun power(words: LongArray, top: Int, next: Int) {
@@ -112,8 +114,59 @@ class U256 {
         copy(words, next, modulus, 0)
         if (leftNegative) negate(wide, 0)
         if (rightNegative) negate(modulus, 0)
-        divRem(wide, 4, modulus, 0, words, next, remainder)
+        if ((modulus[1] or modulus[2] or modulus[3]) == 0L) divByLimb(wide, 4, modulus[0], words, next, remainder)
+        else divRem(wide, 4, modulus, 0, words, next, remainder)
         if (leftNegative xor (!remainder && rightNegative)) negate(words, next)
+    }
+
+    /**
+     * [limbs] 64-bit digits of [n] divided by one nonzero 64-bit digit. Each step is
+     * a 128-by-64 division in two 32-bit halves (Hacker's Delight, divlu).
+     */
+    private fun divByLimb(n: LongArray, limbs: Int, d: Long, dst: LongArray, at: Int, remainder: Boolean) {
+        val s = numberOfLeadingZeros(d)
+        val v = d shl s
+        val vn1 = v ushr 32
+        val vn0 = v and MASK32
+        var rem = 0L
+        for (i in limbs - 1 downTo 0) {
+            val u0 = n[i]
+            var digit: Long
+            if (rem == 0L && d > 0L && u0 >= 0L) {
+                digit = u0 / d
+                rem = u0 - digit * d
+            } else if (rem == 0L && compareUnsigned(u0, d) < 0) {
+                digit = 0L
+                rem = u0
+            } else {
+                val un32 = if (s == 0) rem else (rem shl s) or (u0 ushr (64 - s))
+                val un10 = u0 shl s
+                val un1 = un10 ushr 32
+                val un0 = un10 and MASK32
+                var q1 = udiv(un32, vn1)
+                var rhat = un32 - q1 * vn1
+                while (q1 >= RADIX || compareUnsigned(q1 * vn0, (rhat shl 32) or un1) > 0) {
+                    q1--
+                    rhat += vn1
+                    if (rhat >= RADIX) break
+                }
+                val un21 = (un32 shl 32) + un1 - q1 * v
+                var q0 = udiv(un21, vn1)
+                rhat = un21 - q0 * vn1
+                while (q0 >= RADIX || compareUnsigned(q0 * vn0, (rhat shl 32) or un0) > 0) {
+                    q0--
+                    rhat += vn1
+                    if (rhat >= RADIX) break
+                }
+                rem = ((un21 shl 32) + un0 - q0 * v) ushr s
+                digit = (q1 shl 32) + q0
+            }
+            if (i < 4) q[i] = digit
+        }
+        if (remainder) small(dst, at, rem)
+        else {
+            dst[at] = q[0]; dst[at + 1] = q[1]; dst[at + 2] = q[2]; dst[at + 3] = q[3]
+        }
     }
 
     private fun divRem(n: LongArray, limbs: Int, d: LongArray, di: Int, dst: LongArray, at: Int, remainder: Boolean) {
@@ -374,7 +427,7 @@ class U256 {
     }
 
     private fun copy(from: LongArray, i: Int, to: LongArray, j: Int) {
-        System.arraycopy(from, i, to, j, 4)
+        to[j] = from[i]; to[j + 1] = from[i + 1]; to[j + 2] = from[i + 2]; to[j + 3] = from[i + 3]
     }
 
     companion object {
