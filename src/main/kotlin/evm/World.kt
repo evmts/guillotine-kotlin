@@ -61,6 +61,12 @@ internal open class World(val forkId: Int, val block: Block, val policy: Int, va
     private val continuations = ArrayList<Continuation>()
     private val callers = ArrayList<BigInteger>()
     private val values = ArrayList<BigInteger>()
+    init {
+        // The top-level frame exists before the first transaction.
+        frames.add(Vm(this, store, fusionEnabled))
+        callers.add(ZERO)
+        values.add(ZERO)
+    }
     lateinit var tx: Tx
     var price = ZERO
     var observer: VmTrace? = null

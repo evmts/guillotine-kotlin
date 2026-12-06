@@ -28,8 +28,7 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
         private const val FAILED = 2
         private const val SWITCH = 3
         private const val MIN = Long.MIN_VALUE
-        fun fusionName(op: Int): String? = if (op >= 256 + T1.ADDK || op in 256 + T1.JUMPS..256 + T1.CMPJG)
-            T1.name(op - 256) else null
+        fun fusionName(op: Int): String? = if (op >= 256) T1.name(op - 256) else null
     }
 
     /** Words live at `floor + 4 + 4 * i`. The four limbs at `floor` absorb the cached top of an empty stack. */
@@ -478,6 +477,11 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                         top = i
                         continue
                     }
+                    stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
+                    math.binary(0x02, stack, top, i)
+                    top = i
+                    t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                    continue
                 }
                 T1.DIV -> {
                     val i = top - 4
@@ -487,6 +491,33 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                         top = i
                         continue
                     }
+                    stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
+                    math.binary(0x04, stack, top, i)
+                    top = i
+                    t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                    continue
+                }
+                T1.MATH2 -> {
+                    stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
+                    math.binary(arg, stack, top, top - 4)
+                    top -= 4
+                    t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                    continue
+                }
+                T1.MATH3 -> {
+                    stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
+                    math.ternary(arg, stack, top, top - 4, top - 8)
+                    top -= 8
+                    t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                    continue
+                }
+                T1.SLOAD -> {
+                    stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
+                    gasLeft = gas
+                    if (!storage(arg, top)) return FAILED
+                    gas = gasLeft
+                    t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                    continue
                 }
                 T1.LT, T1.GT, T1.SLT, T1.SGT, T1.EQ -> {
                     top -= 4
@@ -591,12 +622,70 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                 T1.LTJ -> {
                     val x = stream[ip++]
                     val b = top - 4
-                    val taken = compare(arg, t3, t2, t1, t0, stack[b + 3], stack[b + 2], stack[b + 1], stack[b])
+                    val taken = compare(arg and 255, t3, t2, t1, t0, stack[b + 3], stack[b + 2], stack[b + 1], stack[b]) !=
+                        (arg and 256 != 0)
                     if (!taken || x and 1 != 0) {
                         if (taken) ip = x ushr 1
                         top -= 8
                         t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
                         continue
+                    }
+                }
+                T1.DLTJ -> {
+                    val x = stream[ip++]
+                    val a = top - (((arg ushr 9) - 1) shl 2)
+                    val taken = compare(arg and 255, stack[a + 3], stack[a + 2], stack[a + 1], stack[a], t3, t2, t1, t0) !=
+                        (arg and 256 != 0)
+                    if (!taken || x and 1 != 0) {
+                        if (taken) ip = x ushr 1
+                        top -= 4
+                        t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                        continue
+                    }
+                }
+                T1.EQKJ -> {
+                    val c = stream[ip]
+                    val x = stream[ip + 1]
+                    ip += 2
+                    val depth = arg and 15
+                    var equal: Boolean
+                    if (arg and 16 == 0) {
+                        if (depth == 0) equal = t0 == c.toLong() && (t1 or t2 or t3) == 0L
+                        else {
+                            val i = top - (depth shl 2)
+                            equal = stack[i] == c.toLong() && (stack[i + 1] or stack[i + 2] or stack[i + 3]) == 0L
+                        }
+                    } else {
+                        val imm = schedule.imm
+                        val at = c shl 2
+                        if (depth == 0) equal = t0 == imm[at] && t1 == imm[at + 1] && t2 == imm[at + 2] && t3 == imm[at + 3]
+                        else {
+                            val i = top - (depth shl 2)
+                            equal = stack[i] == imm[at] && stack[i + 1] == imm[at + 1] && stack[i + 2] == imm[at + 2] &&
+                                stack[i + 3] == imm[at + 3]
+                        }
+                    }
+                    if (!equal) continue
+                    if (x and 1 != 0) {
+                        ip = x ushr 1
+                        continue
+                    }
+                }
+                T1.SWAPJ, T1.POPNJ -> {
+                    val swap = item and 255 == T1.SWAPJ
+                    val at = if (swap) top - 4 else top - (arg shl 2)
+                    val target = stack[at]
+                    if ((stack[at + 1] or stack[at + 2] or stack[at + 3]) == 0L && target >= 0L && target < 0x1000000L) {
+                        val e = schedule.map[(target.toInt() * Schedule.GOLD) ushr schedule.shift]
+                        if ((e ushr 32).toInt() == target.toInt() + 1 && e.toInt() > 0) {
+                            ip = e.toInt()
+                            if (swap) top -= 4
+                            else {
+                                top = at - 4
+                                t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                            }
+                            continue
+                        }
                     }
                 }
                 T1.BADJUMPI -> {
@@ -623,12 +712,31 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                         t0 *= arg
                         continue
                     }
+                    // Four limbs times a constant below 2^24, in 32-bit halves.
+                    val k = arg.toLong()
+                    var p = (t0 and 0xffffffffL) * k
+                    var q = (t0 ushr 32) * k + (p ushr 32)
+                    t0 = (q shl 32) or (p and 0xffffffffL)
+                    p = (t1 and 0xffffffffL) * k + (q ushr 32)
+                    q = (t1 ushr 32) * k + (p ushr 32)
+                    t1 = (q shl 32) or (p and 0xffffffffL)
+                    p = (t2 and 0xffffffffL) * k + (q ushr 32)
+                    q = (t2 ushr 32) * k + (p ushr 32)
+                    t2 = (q shl 32) or (p and 0xffffffffL)
+                    p = (t3 and 0xffffffffL) * k + (q ushr 32)
+                    q = (t3 ushr 32) * k + (p ushr 32)
+                    t3 = (q shl 32) or (p and 0xffffffffL)
+                    continue
                 }
                 T1.DIVK -> {
                     if ((t1 or t2 or t3) == 0L && t0 >= 0L) {
                         t0 /= arg
                         continue
                     }
+                    stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
+                    math.divSmall(stack, top, arg.toLong())
+                    t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                    continue
                 }
                 T1.ANDS -> {
                     t0 = t0 and arg.toLong(); t1 = 0; t2 = 0; t3 = 0
@@ -741,8 +849,13 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                         continue
                     }
                 }
-                T1.NIP -> {
-                    top -= 4
+                T1.SWAPPOP -> {
+                    if (arg != 1) {
+                        val i = top - (arg shl 2)
+                        stack[i] = t0; stack[i + 1] = t1; stack[i + 2] = t2; stack[i + 3] = t3
+                        top -= 4
+                        t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                    } else top -= 4
                     continue
                 }
                 T1.POPN -> {
@@ -778,6 +891,12 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                         t0 *= b0
                         continue
                     }
+                    System.arraycopy(stack, i, stack, top + 4, 4)
+                    stack[i] = t0; stack[i + 1] = t1; stack[i + 2] = t2; stack[i + 3] = t3
+                    stack[top] = t0; stack[top + 1] = t1; stack[top + 2] = t2; stack[top + 3] = t3
+                    math.binary(0x02, stack, top + 4, top)
+                    t0 = stack[top]; t1 = stack[top + 1]; t2 = stack[top + 2]; t3 = stack[top + 3]
+                    continue
                 }
                 T1.DUPADDMLOAD -> {
                     val i = top - (arg shl 2)
@@ -845,24 +964,25 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
             T1.JUMPIS -> return transferTo(schedule, arg, top - 4, ip - 1, T1.JUMPIG)
             T1.JUMPZS -> return transferTo(schedule, arg, top - 4, ip - 1, T1.JUMPZG)
             T1.CMPJS -> return transferTo(schedule, arg, top, ip - 2, T1.CMPJG)
-            T1.LTJ -> {
+            T1.LTJ, T1.DLTJ, T1.EQKJ -> {
                 val target = schedule.stream[ip - 1] ushr 1
-                val status = transferTo(schedule, target, top - 8, -1, 0)
+                val result = if (handler == T1.LTJ) top - 8 else if (handler == T1.DLTJ) top - 4 else top
+                val status = transferTo(schedule, target, result, -1, 0)
                 if (status == RUN) schedule.patch(ip - 1, (nextIp shl 1) or 1)
                 return status
             }
+            T1.SWAPJ -> {
+                for (i in 0..3) {
+                    val word = stack[top + i]
+                    stack[top + i] = stack[top - 4 + i]
+                    stack[top - 4 + i] = word
+                }
+                return transfer(schedule, stack, top, top - 4, -1, 0)
+            }
+            T1.POPNJ -> return transfer(schedule, stack, top - (arg shl 2), top - (arg shl 2) - 4, -1, 0)
             T1.FALL -> return arriveAt(schedule, arg, top, ip - 1, T1.GOTO)
             T1.BADJUMP, T1.BADJUMPI -> return failed("invalid jump")
             T1.FAIL -> return failed("invalid opcode")
-            T1.MULK -> {
-                scalar(top + 4, arg.toLong())
-                math.binary(0x02, stack, top + 4, top)
-            }
-            T1.DIVK -> {
-                System.arraycopy(stack, top, stack, top + 4, 4)
-                scalar(top, arg.toLong())
-                math.binary(0x04, stack, top + 4, top)
-            }
             T1.MLOADK -> {
                 scalar(top + 4, arg.toLong())
                 if (!ordinary(0x51, 0, top + 4, top + 4)) return FAILED
@@ -872,11 +992,6 @@ class Vm(val host: VmHost = VmHost(), val slots: SlotStore = SlotStore(), val fu
                 scalar(top + 4, arg.toLong())
                 if (!ordinary(0x52, 0, top + 4, top - 4)) return FAILED
                 nextTop = top - 4
-            }
-            T1.DUPSWAPMUL -> {
-                System.arraycopy(stack, top - 4, stack, top + 4, 4)
-                System.arraycopy(stack, top, stack, top - 4, 4)
-                math.binary(0x02, stack, top + 4, top)
             }
             T1.DUPADDMLOAD -> {
                 System.arraycopy(stack, top - (arg shl 2), stack, top + 4, 4)

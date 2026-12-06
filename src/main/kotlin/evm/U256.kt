@@ -194,6 +194,21 @@ class U256 {
         }
     }
 
+    /** Divides the word at [at] by a constant in 1 until 2^31, one 32-bit digit per step. */
+    fun divSmall(w: LongArray, at: Int, k: Long) {
+        var rem = 0L
+        for (i in 3 downTo 0) {
+            val limb = w[at + i]
+            val high = (rem shl 32) or (limb ushr 32)
+            val qh = high / k
+            rem = high - qh * k
+            val low = (rem shl 32) or (limb and MASK32)
+            val ql = low / k
+            rem = low - ql * k
+            w[at + i] = (qh shl 32) or ql
+        }
+    }
+
     private fun normalize(a: LongArray, count: Int, shift: Int): Long {
         var carry = 0L
         for (i in 0 until count) {

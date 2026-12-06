@@ -45,7 +45,15 @@ object VmChecks {
         val sequences = listOf(
             bytes(0x60, 6, 0x60, 7, 0x80, 0x91, 0x02) to T1.DUPSWAPMUL,
             bytes(0x60, 6, 0x60, 7, 0x80, 0x91, 0x01) to T1.DUPSWAPADD,
-            bytes(0x60, 6, 0x60, 7, 0x90, 0x50) to T1.NIP,
+            bytes(0x60, 6, 0x60, 7, 0x90, 0x50) to T1.SWAPPOP,
+            bytes(0x60, 6, 0x60, 7, 0x60, 8, 0x91, 0x50) to T1.SWAPPOP,
+            bytes(0x60, 5, 0x60, 1, 0x60, 1, 0x60, 0xa0, 0x1b, 0x03, 0x16) to T1.FOLDAND,
+            bytes(0x63, 0x4e, 0x48, 0x7b, 0x71, 0x60, 0xe0, 0x1b) to T1.FOLD,
+            bytes(0x60, 9, 0x60, 3, 0x81, 0x10, 0x15, 0x60, 12, 0x57, 0xfe, 0x00, 0x5b) to T1.DLTJ,
+            bytes(0x60, 9, 0x80, 0x60, 9, 0x14, 0x60, 10, 0x57, 0xfe, 0x5b) to T1.EQKJ,
+            bytes(0x60, 9, 0x7f) + ByteArray(32) { 0x11 } + bytes(0x82 - 1, 0x14, 0x60, 42, 0x57, 0x5f, 0x5f, 0x5b) to T1.EQKJ,
+            bytes(0x60, 8, 0x60, 77, 0x90, 0x56, 0xfe, 0xfe, 0x5b) to T1.SWAPJ,
+            bytes(0x60, 77, 0x60, 9, 0x5f, 0x5f, 0x50, 0x50, 0x56, 0x5b) to T1.POPNJ,
             bytes(0x60, 0x42, 0x60, 32, 0x52, 0x60, 16, 0x60, 16, 0x81, 0x01, 0x51) to T1.DUPADDMLOAD,
             bytes(0x60, 0xfe, 0x5f, 0x53, 0x5f, 0x80, 0x51, 0x60, 192, 0x1d) to T1.MLOADSAR,
             bytes(0x7f) + ByteArray(32) { 0xf1.toByte() } + bytes(0x60, 68, 0x1d) to T1.SAR1,
@@ -162,23 +170,29 @@ internal fun differentialChecks() {
         val head = out.size()
         out.write(0x5b)
         repeat(rng.nextInt(40)) {
-            when (rng.nextInt(12)) {
+            when (rng.nextInt(16)) {
                 0 -> push(rng.nextInt(260).toLong(), 1 + rng.nextInt(2))
                 1 -> { push(rng.nextInt(200).toLong(), 1); out.write(intArrayOf(0x51, 0x52, 0x01, 0x02, 0x16, 0x1b, 0x1c, 0x1d)[rng.nextInt(8)]) }
                 2 -> { push((1 + rng.nextInt(9)).toLong(), 1); out.write(0x90); out.write(if (rng.nextBoolean()) 0x03 else 0x04) }
                 3 -> { out.write(0x80 + rng.nextInt(4)); out.write(0x01); out.write(0x51) }
                 4 -> { out.write(0x80); out.write(0x91); out.write(1 + rng.nextInt(2)) }
                 5 -> { out.write(0x51); push((192 + rng.nextInt(64)).toLong(), 1); out.write(0x1d) }
+                6 -> { out.write(0x90 + rng.nextInt(4)); out.write(0x50) }
+                7 -> { push(rng.nextInt(3).toLong(), 1); push(rng.nextInt(300).toLong(), 1 + rng.nextInt(2)); push(rng.nextInt(260).toLong(), 2); out.write(0x1b); if (rng.nextBoolean()) out.write(0x03); if (rng.nextBoolean()) out.write(0x16) }
+                8 -> { push(rng.nextLong(), 1 + rng.nextInt(8)); out.write(intArrayOf(0x02, 0x04, 0x06, 0x05, 0x07, 0x0b, 0x1a)[rng.nextInt(7)]) }
                 else -> out.write(pool[rng.nextInt(pool.size)])
             }
         }
         // Counter sits under whatever the body left. Normalize by storing the top and reloading the counter.
         out.write(0x5f); out.write(0x52)
-        val exit = rng.nextInt(4)
+        val exit = rng.nextInt(7)
         when (exit) {
             0 -> { out.write(0x80 + rng.nextInt(3)); out.write(0x80 + rng.nextInt(3)); out.write(0x10 + rng.nextInt(5)); push(head.toLong(), 2); out.write(0x57) }
             1 -> { out.write(0x15); push(head.toLong(), 1 + rng.nextInt(2)); out.write(0x57) }
-            2 -> { out.write(0x10 + rng.nextInt(5)); push(head.toLong(), 2); out.write(0x57) }
+            2 -> { out.write(0x10 + rng.nextInt(5)); if (rng.nextBoolean()) out.write(0x15); push(head.toLong(), 2); out.write(0x57) }
+            4 -> { out.write(0x81 + rng.nextInt(3)); out.write(0x10 + rng.nextInt(5)); if (rng.nextBoolean()) out.write(0x15); push(head.toLong(), 2); out.write(0x57) }
+            5 -> { out.write(0x80 + rng.nextInt(3)); push(rng.nextInt(3).toLong(), 1 + rng.nextInt(32)); out.write(0x14); push(head.toLong(), 2); out.write(0x57) }
+            6 -> { push(rng.nextInt(3).toLong(), 1 + rng.nextInt(32)); out.write(0x81 + rng.nextInt(3)); out.write(0x14); push(head.toLong(), 2); out.write(0x57) }
             else -> { push(head.toLong(), 2); out.write(0x57) }
         }
         out.write(0x59); out.write(0x5f); out.write(0xf3)

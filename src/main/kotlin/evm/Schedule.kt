@@ -59,17 +59,26 @@ internal object T1 {
     const val SHR3 = 51
     const val MLOADK = 52      // PUSH k MLOAD
     const val MSTOREK = 53     // PUSH k MSTORE
-    const val NIP = 54         // SWAP1 POP
+    const val SWAPPOP = 54     // SWAPn POP, argument: n
     const val POPN = 55        // POP run, argument: count
     const val DUPSWAPADD = 56  // DUP1 SWAP2 ADD
     const val DUPSWAPMUL = 57  // DUP1 SWAP2 MUL
     const val DUPADDMLOAD = 58 // DUPn ADD MLOAD, argument: n - 1
     const val MLOADSAR = 59    // MLOAD PUSH1 k SAR with k >= 192, argument: k - 192
-    const val LTJ = 60         // compare PUSH JUMPI, argument: compare opcode; followed by target * 2 + resolved
+    // 60, 65: compare [ISZERO] PUSH JUMPI. Argument: opcode, bit 8 negates, bits 9.. hold n for a leading DUPn.
+    // Followed by target * 2 + resolved.
+    const val LTJ = 60
     const val SAR0 = 61        // PUSH k SAR
     const val SAR1 = 62
     const val SAR2 = 63
     const val SAR3 = 64
+    const val DLTJ = 65
+    const val EQKJ = 66        // constant-equality branch; argument: depth, bit 4 wide. Followed by constant, target
+    const val SWAPJ = 67       // SWAP1 JUMP
+    const val POPNJ = 68       // POP run then JUMP, argument: count
+    const val MATH2 = 69       // binary arithmetic out of line, argument: opcode
+    const val MATH3 = 70       // ADDMOD and MULMOD, argument: opcode
+    const val SLOAD = 71       // argument: opcode (SLOAD or TLOAD)
 
     private val names = arrayOf("BEGIN", "COLD", "STOP", "PUSH", "PUSH", "POP", "DUP", "SWAP", "ADD", "SUB", "MUL",
         "DIV", "LT", "GT", "SLT", "SGT", "EQ", "ISZERO", "AND", "OR", "XOR", "NOT", "MLOAD", "MSTORE", "JUMP",
@@ -78,7 +87,10 @@ internal object T1 {
         "PUSH_SWAP1_SUB", "PUSH_MUL", "PUSH_SWAP1_DIV", "PUSH_AND", "PUSH_AND", "PUSH_SHL", "PUSH_SHL", "PUSH_SHL",
         "PUSH_SHL", "PUSH_SHR", "PUSH_SHR", "PUSH_SHR", "PUSH_SHR", "PUSH_MLOAD", "PUSH_MSTORE", "SWAP1_POP",
         "POP_RUN", "DUP1_SWAP2_ADD", "DUP1_SWAP2_MUL", "DUP_ADD_MLOAD", "MLOAD_PUSH_SAR", "CMP_PUSH_JUMPI",
-        "PUSH_SAR", "PUSH_SAR", "PUSH_SAR", "PUSH_SAR")
+        "PUSH_SAR", "PUSH_SAR", "PUSH_SAR", "PUSH_SAR", "DUP_CMP_PUSH_JUMPI", "EQ_CONST_PUSH_JUMPI", "SWAP1_JUMP",
+        "POP_RUN_JUMP", "MATH2", "MATH3", "SLOAD", "CONST_FOLD", "CONST_FOLD_AND")
+    const val FOLD = 72        // layout only: a folded constant expression dispatched as PUSH
+    const val FOLDAND = 73     // layout only: a folded mask dispatched as PUSH_AND
 
     fun name(handler: Int): String? = names.getOrNull(handler)
 }
@@ -233,6 +245,243 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
         l[pc] = 1 or (if (first) 2 else 0) or (handler shl 2)
     }
 
+    private var ends = false
+    private var terminates = false
+
+    private fun pushAt(pc: Int, table: IntArray) = pc < bytes.size && byteAt(pc) in 0x5f..0x7f && table[byteAt(pc)] >= 0
+    private fun after(pc: Int): Int {
+        val op = byteAt(pc)
+        return pc + 1 + (if (op in 0x60..0x7f) op - 0x5f else 0)
+    }
+    private fun opAt(pc: Int) = if (pc < bytes.size) byteAt(pc) else -1
+    private fun charge(pc: Int, table: IntArray) { val op = byteAt(pc); account(op, table[op]) }
+
+    private fun wordOf(src: LongArray): Int {
+        if (immCount + 4 > imm.size) imm = imm.copyOf(maxOf(16, immCount * 2))
+        System.arraycopy(src, 0, imm, immCount, 4)
+        immCount += 4
+        return (immCount - 4) ushr 2
+    }
+
+    private val folded = LongArray(4)
+
+    /** PUSH a PUSH b SHL at [pc] as a constant in [folded]. Returns the pc after SHL, or -1. */
+    private fun foldShift(pc: Int, table: IntArray): Int {
+        if (!pushAt(pc, table)) return -1
+        val second = after(pc)
+        if (!pushAt(second, table)) return -1
+        val third = after(second)
+        if (opAt(third) != 0x1b || table[0x1b] < 0) return -1
+        val k = small(second)
+        if (k < 0) return -1
+        readWord(bytes, pc + 1, byteAt(pc) - 0x5f, folded, 0)
+        if (k >= 256) { folded.fill(0); return third + 1 }
+        val whole = k ushr 6
+        val bits = k and 63
+        for (i in 3 downTo 0) {
+            val lo = if (i - whole >= 0) folded[i - whole] shl bits else 0L
+            val carry = if (i - whole > 0 && bits != 0) folded[i - whole - 1] ushr (64 - bits) else 0L
+            folded[i] = lo or carry
+        }
+        return third + 1
+    }
+
+    /** Emits a superinstruction for the code at [pc] and returns its byte length, or zero. */
+    private fun fuse(pc: Int, op: Int, first: Boolean, table: IntArray): Int {
+        val n = bytes.size
+        val meta = table[op]
+        val width = if (op in 0x60..0x7f) op - 0x5f else 0
+        val next = pc + 1 + width
+        val second = opAt(next)
+        if (second < 0 || table[second] < 0) return 0
+        val third = opAt(next + 1)
+        if (op in 0x5f..0x7f) {
+            val k = small(pc)
+            if (second == 0x56 || second == 0x57) {
+                // Static jump. Validity is proven lazily on the first taken transfer.
+                val ok = k >= 0 && k < n && byteAt(k) == 0x5b
+                account(op, meta); account(second, table[second])
+                emit(when {
+                    second == 0x56 -> if (ok) T1.JUMPS or (k shl 8) else T1.BADJUMP
+                    ok -> T1.JUMPIS or (k shl 8)
+                    else -> T1.BADJUMPI
+                })
+                mark(pc, first, if (second == 0x56) T1.JUMPS else T1.JUMPIS)
+                if (second == 0x56) terminates = true else ends = true
+                return width + 2
+            }
+            // c - folded: PUSH c PUSH a PUSH b SHL SUB, optionally consumed by AND.
+            val shifted = foldShift(next, table)
+            if (shifted > 0 && opAt(shifted) == 0x03) {
+                readWord(bytes, pc + 1, width, scratch, 0)
+                // SUB computes top - next = (a << b) - c.
+                var borrow = 0L
+                for (i in 0..3) {
+                    val l = folded[i]
+                    val r = scratch[i]
+                    folded[i] = l - r - borrow
+                    borrow = if (java.lang.Long.compareUnsigned(l, r) < 0 || (l == r && borrow != 0L)) 1 else 0
+                }
+                var at = pc
+                while (at <= shifted) { charge(at, table); at = after(at) }
+                val masks = opAt(at) == 0x16
+                if (masks) { charge(at, table); at++ }
+                emit((if (masks) T1.ANDW else T1.PUSHW) or (wordOf(folded) shl 8))
+                mark(pc, first, if (masks) T1.FOLDAND else T1.FOLD)
+                return at - pc
+            }
+            val plain = foldShift(pc, table)
+            if (plain > 0) {
+                var at = pc
+                while (at < plain) { charge(at, table); at = after(at) }
+                emit(if (folded[1] or folded[2] or folded[3] == 0L && folded[0] in 0..0xffffffL)
+                    T1.PUSHS or (folded[0].toInt() shl 8) else T1.PUSHW or (wordOf(folded) shl 8))
+                mark(pc, first, T1.FOLD)
+                return plain - pc
+            }
+            if (second in 0x81..0x8f && third == 0x14) {
+                val length = constantBranch(pc, pc, next + 2, second - 0x81, first, table)
+                if (length > 0) return length
+            }
+            if (second == 0x90 && third == 0x03 && k >= 0) {
+                account(op, meta); account(second, table[second]); account(third, table[third])
+                emit(T1.SUBK or (k shl 8)); mark(pc, first, T1.SUBK)
+                return width + 3
+            }
+            if (second == 0x90 && third == 0x04 && k > 0) {
+                account(op, meta); account(second, table[second]); account(third, table[third])
+                emit(T1.DIVK or (k shl 8)); mark(pc, first, T1.DIVK)
+                return width + 3
+            }
+            val handler = when {
+                k >= 0 && second == 0x01 -> T1.ADDK
+                k >= 0 && second == 0x02 -> T1.MULK
+                k >= 0 && second == 0x16 -> T1.ANDS
+                k < 0 && second == 0x16 -> T1.ANDW
+                k in 0..255 && second == 0x1b -> T1.SHL0 + (k ushr 6)
+                k in 0..255 && second == 0x1c -> T1.SHR0 + (k ushr 6)
+                k in 0..255 && second == 0x1d -> T1.SAR0 + (k ushr 6)
+                k >= 0 && second == 0x51 -> T1.MLOADK
+                k >= 0 && second == 0x52 -> T1.MSTOREK
+                else -> return 0
+            }
+            account(op, meta); account(second, table[second])
+            val argument = when (handler) {
+                T1.ANDW -> word(pc + 1, width)
+                in T1.SHL0..T1.SHR3, in T1.SAR0..T1.SAR3 -> k and 63
+                else -> k
+            }
+            emit(handler or (argument shl 8)); mark(pc, first, handler)
+            return width + 2
+        }
+        if (op == 0x15 && second in 0x5f..0x7f && jumpiAfter(next)) {
+            val k2 = target(next)
+            account(op, meta); account(second, table[second]); account(0x57, table[0x57])
+            emit(if (k2 >= 0) T1.JUMPZS or (k2 shl 8) else T1.BADJUMPI or (1 shl 8))
+            mark(pc, first, T1.JUMPZS)
+            ends = true
+            return 1 + (second - 0x5f) + 2
+        }
+        if (op in 0x80..0x8f) {
+            if (second in 0x80..0x8f && third in 0x10..0x14 && pushAt(next + 2, table) && jumpiAfter(next + 2) &&
+                target(next + 2) >= 0) {
+                val pushPc = next + 2
+                account(op, meta); account(second, table[second]); account(third, table[third])
+                charge(pushPc, table); account(0x57, table[0x57])
+                val a = op - 0x80
+                val b = second - 0x80
+                // Left operand is the second DUP's value, right operand the first DUP's.
+                val left = if (b == 0) a else b - 1
+                emit(T1.CMPJS or (target(pushPc) shl 8))
+                emit(left or (a shl 8) or (third shl 16))
+                mark(pc, first, T1.CMPJS)
+                ends = true
+                return after(pushPc) + 1 - pc
+            }
+            if (pushAt(next, table) && opAt(after(next)) == 0x14) {
+                val length = constantBranch(pc, next, after(next) + 1, op - 0x80, first, table)
+                if (length > 0) return length
+            }
+            if (op >= 0x81 && second in 0x10..0x14) {
+                val length = compareBranch(pc, next, op - 0x7f, first, table)
+                if (length > 0) return length
+            }
+            if (op == 0x80 && second == 0x91 && (third == 0x01 || third == 0x02)) {
+                account(op, meta); account(second, table[second]); account(third, table[third])
+                val handler = if (third == 0x01) T1.DUPSWAPADD else T1.DUPSWAPMUL
+                emit(handler); mark(pc, first, handler)
+                return 3
+            }
+            if (op >= 0x81 && second == 0x01 && third == 0x51) {
+                account(op, meta); account(second, table[second]); account(third, table[third])
+                emit(T1.DUPADDMLOAD or ((op - 0x80) shl 8)); mark(pc, first, T1.DUPADDMLOAD)
+                return 3
+            }
+            return 0
+        }
+        if (op in 0x10..0x14) return compareBranch(pc, pc, 0, first, table)
+        if (op in 0x90..0x9f && second == 0x50) {
+            account(op, meta); account(second, table[second])
+            emit(T1.SWAPPOP or ((op - 0x8f) shl 8)); mark(pc, first, T1.SWAPPOP)
+            return 2
+        }
+        if (op == 0x90 && second == 0x56) {
+            account(op, meta); account(second, table[second])
+            emit(T1.SWAPJ); mark(pc, first, T1.SWAPJ)
+            terminates = true
+            return 2
+        }
+        if (op == 0x50 && (second == 0x50 || second == 0x56)) {
+            var run = 0
+            while (run < 32 && opAt(pc + run) == 0x50) { account(0x50, meta); run++ }
+            if (opAt(pc + run) == 0x56) {
+                account(0x56, table[0x56])
+                emit(T1.POPNJ or (run shl 8)); mark(pc, first, T1.POPNJ)
+                terminates = true
+                return run + 1
+            }
+            emit(T1.POPN or (run shl 8)); mark(pc, first, T1.POPN)
+            return run
+        }
+        if (op == 0x51 && second == 0x60 && third >= 192 && opAt(next + 2) == 0x1d && table[0x1d] >= 0) {
+            account(op, meta); account(second, table[second]); account(0x1d, table[0x1d])
+            emit(T1.MLOADSAR or ((third - 192) shl 8)); mark(pc, first, T1.MLOADSAR)
+            return 4
+        }
+        return 0
+    }
+
+    /** [DUPn] compare [ISZERO] PUSH JUMPI, with the compare at [cmpPc]. [dup] is n or zero. */
+    private fun compareBranch(pc: Int, cmpPc: Int, dup: Int, first: Boolean, table: IntArray): Int {
+        var at = cmpPc + 1
+        val negate = opAt(at) == 0x15
+        if (negate) at++
+        if (!pushAt(at, table) || !jumpiAfter(at) || target(at) < 0) return 0
+        var charged = pc
+        while (charged <= at) { charge(charged, table); charged = after(charged) }
+        account(0x57, table[0x57])
+        emit((if (dup == 0) T1.LTJ else T1.DLTJ) or ((byteAt(cmpPc) or (if (negate) 256 else 0) or (dup shl 9)) shl 8))
+        emit(target(at) shl 1)
+        mark(pc, first, if (dup == 0) T1.LTJ else T1.DLTJ)
+        ends = true
+        return after(at) + 1 - pc
+    }
+
+    /** A PUSH at [constPc] compared for equality with the word [depth] below the top, then PUSH JUMPI at [pushPc]. */
+    private fun constantBranch(pc: Int, constPc: Int, pushPc: Int, depth: Int, first: Boolean, table: IntArray): Int {
+        if (!pushAt(pushPc, table) || !jumpiAfter(pushPc) || target(pushPc) < 0) return 0
+        var charged = pc
+        while (charged <= pushPc) { charge(charged, table); charged = after(charged) }
+        account(0x57, table[0x57])
+        val k = small(constPc)
+        emit(T1.EQKJ or ((depth or (if (k < 0) 16 else 0)) shl 8))
+        emit(if (k >= 0) k else word(constPc + 1, byteAt(constPc) - 0x5f))
+        emit(target(pushPc) shl 1)
+        mark(pc, first, T1.EQKJ)
+        ends = true
+        return after(pushPc) + 1 - pc
+    }
+
     private fun compile(start: Int): Int {
         if (full || size.toLong() + 6L * (bytes.size - start) + 8 >= (1 shl 24)) {
             full = true
@@ -267,111 +516,9 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
             if (count >= 1024) close()
             val first = begin < 0 && op != 0x5b
             val width = if (op in 0x60..0x7f) op - 0x5f else 0
-            val next = pc + 1 + width
-            val second = if (next < n) byteAt(next) else -1
-            val third = if (next + 1 < n) byteAt(next + 1) else -1
-            val secondMeta = if (second >= 0) table[second] else -1
-            val thirdMeta = if (third >= 0) table[third] else -1
-            var length = 0
-            var ends = false
-            var terminates = false
-            if (fusionEnabled && secondMeta >= 0) {
-                val k = if (op in 0x5f..0x7f) small(pc) else -1
-                if (op in 0x5f..0x7f && (second == 0x56 || second == 0x57)) {
-                    // Static jump. Validity is proven lazily on the first taken transfer.
-                    val ok = k >= 0 && k < n && byteAt(k) == 0x5b
-                    account(op, meta); account(second, secondMeta)
-                    emit(when {
-                        second == 0x56 -> if (ok) T1.JUMPS or (k shl 8) else T1.BADJUMP
-                        ok -> T1.JUMPIS or (k shl 8)
-                        else -> T1.BADJUMPI
-                    })
-                    mark(pc, first, if (second == 0x56) T1.JUMPS else T1.JUMPIS)
-                    length = width + 2
-                    if (second == 0x56) terminates = true else ends = true
-                } else if (op == 0x15 && second in 0x5f..0x7f && jumpiAfter(next)) {
-                    val k2 = target(next)
-                    account(op, meta); account(second, secondMeta); account(0x57, table[0x57])
-                    emit(if (k2 >= 0) T1.JUMPZS or (k2 shl 8) else T1.BADJUMPI or (1 shl 8))
-                    mark(pc, first, T1.JUMPZS)
-                    length = 1 + (second - 0x5f) + 2
-                    ends = true
-                } else if (op in 0x80..0x8f && second in 0x80..0x8f && third in 0x10..0x14 && next + 2 < n &&
-                    byteAt(next + 2) in 0x5f..0x7f && jumpiAfter(next + 2) && target(next + 2) >= 0) {
-                    val pushPc = next + 2
-                    account(op, meta); account(second, secondMeta); account(third, thirdMeta)
-                    account(byteAt(pushPc), table[byteAt(pushPc)]); account(0x57, table[0x57])
-                    val a = op - 0x80
-                    val b = second - 0x80
-                    // Left operand is the second DUP's value, right operand the first DUP's.
-                    val left = if (b == 0) a else b - 1
-                    emit(T1.CMPJS or (target(pushPc) shl 8))
-                    emit(left or (a shl 8) or (third shl 16))
-                    mark(pc, first, T1.CMPJS)
-                    length = 3 + (byteAt(pushPc) - 0x5f) + 2
-                    ends = true
-                } else if (op in 0x10..0x14 && second in 0x5f..0x7f && jumpiAfter(next) && target(next) >= 0) {
-                    account(op, meta); account(second, secondMeta); account(0x57, table[0x57])
-                    emit(T1.LTJ or (op shl 8)); emit(target(next) shl 1)
-                    mark(pc, first, T1.LTJ)
-                    length = 1 + (second - 0x5f) + 2
-                    ends = true
-                } else if (op in 0x5f..0x7f && second == 0x90 && third == 0x03 && k >= 0) {
-                    account(op, meta); account(second, secondMeta); account(third, thirdMeta)
-                    emit(T1.SUBK or (k shl 8)); mark(pc, first, T1.SUBK)
-                    length = width + 3
-                } else if (op in 0x5f..0x7f && second == 0x90 && third == 0x04 && k > 0) {
-                    account(op, meta); account(second, secondMeta); account(third, thirdMeta)
-                    emit(T1.DIVK or (k shl 8)); mark(pc, first, T1.DIVK)
-                    length = width + 3
-                } else if (op in 0x5f..0x7f) {
-                    val handler = when {
-                        k >= 0 && second == 0x01 -> T1.ADDK
-                        k >= 0 && second == 0x02 -> T1.MULK
-                        k >= 0 && second == 0x16 -> T1.ANDS
-                        k < 0 && second == 0x16 -> T1.ANDW
-                        k in 0..255 && second == 0x1b -> T1.SHL0 + (k ushr 6)
-                        k in 0..255 && second == 0x1c -> T1.SHR0 + (k ushr 6)
-                        k in 0..255 && second == 0x1d -> T1.SAR0 + (k ushr 6)
-                        k >= 0 && second == 0x51 -> T1.MLOADK
-                        k >= 0 && second == 0x52 -> T1.MSTOREK
-                        else -> -1
-                    }
-                    if (handler >= 0) {
-                        account(op, meta); account(second, secondMeta)
-                        val argument = when (handler) {
-                            T1.ANDW -> word(pc + 1, width)
-                            in T1.SHL0..T1.SHR3, in T1.SAR0..T1.SAR3 -> k and 63
-                            else -> k
-                        }
-                        emit(handler or (argument shl 8)); mark(pc, first, handler)
-                        length = width + 2
-                    }
-                } else if (op == 0x90 && second == 0x50) {
-                    account(op, meta); account(second, secondMeta)
-                    emit(T1.NIP); mark(pc, first, T1.NIP)
-                    length = 2
-                } else if (op == 0x50 && second == 0x50) {
-                    var run = 0
-                    while (run < 32 && pc + run < n && byteAt(pc + run) == 0x50) { account(0x50, meta); run++ }
-                    emit(T1.POPN or (run shl 8)); mark(pc, first, T1.POPN)
-                    length = run
-                } else if (op == 0x80 && second == 0x91 && (third == 0x01 || third == 0x02)) {
-                    account(op, meta); account(second, secondMeta); account(third, thirdMeta)
-                    val handler = if (third == 0x01) T1.DUPSWAPADD else T1.DUPSWAPMUL
-                    emit(handler); mark(pc, first, handler)
-                    length = 3
-                } else if (op in 0x81..0x8f && second == 0x01 && third == 0x51) {
-                    account(op, meta); account(second, secondMeta); account(third, thirdMeta)
-                    emit(T1.DUPADDMLOAD or ((op - 0x80) shl 8)); mark(pc, first, T1.DUPADDMLOAD)
-                    length = 3
-                } else if (op == 0x51 && second == 0x60 && third >= 192 && next + 2 < n && byteAt(next + 2) == 0x1d &&
-                    table[0x1d] >= 0) {
-                    account(op, meta); account(second, secondMeta); account(0x1d, table[0x1d])
-                    emit(T1.MLOADSAR or ((third - 192) shl 8)); mark(pc, first, T1.MLOADSAR)
-                    length = 4
-                }
-            }
+            ends = false
+            terminates = false
+            var length = if (fusionEnabled) fuse(pc, op, first, table) else 0
             if (length == 0) {
                 account(op, meta)
                 mark(pc, first, 0)
@@ -382,6 +529,8 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
                     0x02 -> emit(T1.MUL or (op shl 8))
                     0x03 -> emit(T1.SUB or (op shl 8))
                     0x04 -> emit(T1.DIV or (op shl 8))
+                    0x05, 0x06, 0x07, 0x0b, 0x1a, 0x1b, 0x1c, 0x1d -> emit(T1.MATH2 or (op shl 8))
+                    0x08, 0x09 -> emit(T1.MATH3 or (op shl 8))
                     0x10 -> emit(T1.LT or (op shl 8))
                     0x11 -> emit(T1.GT or (op shl 8))
                     0x12 -> emit(T1.SLT or (op shl 8))
@@ -395,6 +544,7 @@ internal class Schedule(val bytes: ByteArray, val fork: Int, val fusionEnabled: 
                     0x50 -> emit(T1.POP)
                     0x51 -> emit(T1.MLOAD or (op shl 8))
                     0x52 -> emit(T1.MSTORE or (op shl 8))
+                    0x54, 0x5c -> emit(T1.SLOAD or (op shl 8))
                     0x56 -> { emit(T1.JUMP); terminates = true }
                     0x57 -> { emit(T1.JUMPI); ends = true }
                     0x58 -> emit(T1.PUSHS or (pc shl 8))
