@@ -16,6 +16,16 @@ fun stateChecks() {
         encoded.add(Rlp.list(listOf(Rlp.bytes(address),topicList,Rlp.bytes(memory.copyOfRange(off,off+n)))))
         check(logs.hash().contentEquals(hashBytes(Rlp.list(encoded))))
     }
+    // A nested revert must keep the outer logs and allow a shorter replacement.
+    val nestedMark = logs.size
+    logs.append(address,topics,12,4,memory,0,999)
+    check(logs.size > nestedMark)
+    logs.revert(nestedMark)
+    check(logs.size == nestedMark)
+    check(logs.hash().contentEquals(hashBytes(Rlp.list(encoded))))
+    logs.append(address,topics,12,0,memory,0,1)
+    encoded.add(Rlp.list(listOf(Rlp.bytes(address),Rlp.list(emptyList()),Rlp.bytes(memory.copyOfRange(0,1)))))
+    check(logs.hash().contentEquals(hashBytes(Rlp.list(encoded))))
     logs.revert(mark)
     check(logs.hash().contentEquals(hashBytes(Rlp.list(emptyList()))))
     val slots = SlotStore()
