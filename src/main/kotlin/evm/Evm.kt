@@ -29,11 +29,11 @@ class Evm(fork: Int, block: Block, tier: Int = -1) {
 
     /** Execute a decoded transaction. An invalid transaction returns its rejection reason and preserves the state root. */
     fun transact(tx: Tx): Outcome {
-        if (started) world.nextTransaction()
-        started = true
         require(tx.sender in ZERO..ADDRESS_MASK && (tx.to == null || tx.to in ZERO..ADDRESS_MASK))
         require(tx.type in 0..4 && tx.value.signum() >= 0 && tx.value.bitLength() <= 256)
         require(tx.limit.signum() >= 0 && tx.nonce.signum() >= 0 && tx.price.signum() >= 0 && tx.priority.signum() >= 0)
+        if (started) world.nextTransaction()
+        started = true
         return world.transact(tx)
     }
 

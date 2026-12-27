@@ -32,6 +32,8 @@ Run the release DEX audit and Kotlin unit checks inside Cloudflare.
 ./scripts/cf_run.sh './scripts/build_dex.sh && ./scripts/test.sh'
 ```
 
+If the shared toolchain is missing, the runner downloads Kotlin 2.5.0 and Android 35 from their official distributions and verifies the archives inside the container.
+
 The DEX audit reports method references, registers, direct allocation instructions and packed switches from build-tools 35.0.0. The direct DEX build uses the Android platform as its Java API classpath. The Android Gradle library configuration is in `build.gradle.kts`. The `evm.Evm` entry point accepts genesis accounts and decoded transactions, retains state across transactions and exposes the state root and logs hash. The lower-level `evm.Vm` runs individual frames. Both are thread-confined. Run independent instances on separate threads.
 
 The minimum-API check resolves the engine and its reachable Kotlin library calls against Android 26. Extended unit checks include 1,847 external precompile vectors.
@@ -51,7 +53,7 @@ NEED_BENCH=1 ./scripts/cf_run.sh './scripts/build_cli.sh && ./guillotine-kotlin-
 NEED_BENCH=1 ./scripts/cf_run.sh './scripts/build_cli.sh && ./guillotine-kotlin-bench --workload /tmp/workloads/factorial.json --mode warm --trace-profile -'
 ```
 
-`--trace` writes one pre-execution record per opcode and a final transaction summary. `--trace-profile` times ordinary execution, then collects dispatch, opcode, fusion and trigram counts in a separate replay. Both options accept a file path or `-` for standard output.
+`--trace` writes one pre-execution record per opcode and a final transaction summary. The summary reports the requested engine in `engine` and the observed Tier 0 policy in `execution_tier`. Use `--trace-profile` to measure the selected engine’s tier policy. `--trace-profile` times ordinary execution, then collects dispatch, opcode, fusion and trigram counts in a separate replay. Both options accept a file path or `-` for standard output.
 
 On Android 15 x86-64 ART with `dex2oat64` AOT, the geometric-mean speed across all 45 workloads is **0.337× warm and 0.269× cold** of native Linux Zig, up from 0.077× and 0.075× for the previous release in the same emulator session. `loop_arithmetic` warm takes 239 µs. Cryptographic precompiles run 14× to 32× faster than the previous `BigInteger` code.
 

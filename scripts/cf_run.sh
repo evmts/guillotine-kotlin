@@ -40,7 +40,14 @@ if ! command -v zstd >/dev/null 2>&1 || ! command -v java >/dev/null 2>&1; then
 fi
 mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
 PIDS=()
-curl -fsS "$KT_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C / &
+(
+  code=$(curl -sS -w "%{http_code}" "$KT_URL" -o /tmp/kotlin.tzst)
+  case "$code" in
+    200) tar --zstd --warning=no-unknown-keyword -xf /tmp/kotlin.tzst -C / ;;
+    404) bash /work/scripts/bootstrap_android.sh ;;
+    *) echo "Kotlin toolchain download failed (HTTP $code)" >&2; exit 1 ;;
+  esac
+) &
 PIDS+=($!)
 if [[ "$NEED_EEST" == "1" ]]; then
   curl -fsS "$EEST_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/eest &

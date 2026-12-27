@@ -29,6 +29,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert steps[12]["depth"]==1 and steps[12]["stack"]==["0x1"]
     assert summary["steps"]==14 and summary["success"] and summary["gas_used"]==23627
     assert summary["output_hex"]=="0x" and summary["workload"]==workload["name"]
+    for suffix in ("","-nofusion","-tier0","-tier1"):
+        engine = "guillotine-kotlin"+suffix
+        *observed, end = [json.loads(line) for line in run("--engine",engine,"--trace","-").splitlines()]
+        assert observed == steps and end["engine"] == engine
+        assert end["execution_tier"] == 0 and {s["tier"] for s in observed} == {end["execution_tier"]}
     for mode in ("cold","warm"):
         output = directory / "profile.json"
         assert run("--engine","guillotine-kotlin-tier1","--mode",mode,"--trace-profile",str(output))==""

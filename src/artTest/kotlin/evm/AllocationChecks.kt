@@ -70,6 +70,7 @@ fun main() {
         repeat(children) { call.copyInto(caller.code,it*call.size) }
         fun runMessage() = world.message(1,caller,caller,caller.address,ZERO,10000000,NO_BYTES,0xf1,false)
         repeat(4) { check(runMessage().ok) }
-        allocations("host_${children}_staticcalls") { check(runMessage().ok) }
+        // At most one result object, independent of the number of nested calls.
+        check(allocations("host_${children}_staticcalls") { check(runMessage().ok) } <= 1)
     }
 }

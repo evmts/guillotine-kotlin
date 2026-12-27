@@ -29,9 +29,10 @@ internal fun benchmark(args:Array<String>):Boolean {
     if(trace!=null) {
         val out=if(trace=="-") System.out.bufferedWriter() else File(trace).bufferedWriter()
         try {
-            val writer=StepWriter(out); val w=work.world(0,fusionEnabled=fusion); w.observer=writer
+            val traceTier=0
+            val writer=StepWriter(out); val w=work.world(traceTier,fusionEnabled=fusion); w.observer=writer
             val result=sample(w,work.tx)
-            out.write(json(mapOf("summary" to true,"engine" to engine,"workload" to work.name,"success" to result.ok,
+            out.write(json(mapOf("summary" to true,"engine" to engine,"execution_tier" to traceTier,"workload" to work.name,"success" to result.ok,
                 "gas_used" to result.gas,"output_hex" to result.out.hex(),"steps" to writer.steps))); out.write("\n"); out.flush()
         } finally { if(trace!="-") out.close() }
         return true

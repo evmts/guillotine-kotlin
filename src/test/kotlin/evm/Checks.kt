@@ -22,6 +22,13 @@ fun main() {
     chain.genesisAccount(payer.address,ZERO,BigInteger.TEN,NO_BYTES)
     chain.genesisAccount(dest.address,ONE,ZERO,unhex("5f5c5f5260015f5d60015f5560205ff3"))
     val tx=Tx(payer.address,dest.address,ZERO,NO_BYTES,BigInteger.valueOf(100000),ZERO,ZERO)
+    // Invalid arguments must not consume the genesis phase.
+    val guarded=Evm(Fork.OSAKA,w.block)
+    val malformed=tx.copy(value=ONE.negate())
+    check(runCatching { guarded.transact(malformed) }.exceptionOrNull() is IllegalArgumentException)
+    guarded.genesisAccount(payer.address,ZERO,BigInteger.TEN,NO_BYTES)
+    check(guarded.transact(tx).ok)
+    check(runCatching { guarded.genesisSlot(payer.address,ZERO,ONE) }.exceptionOrNull() is IllegalStateException)
     val first=chain.transact(tx)
     val second=chain.transact(tx.copy(nonce=ONE))
     check(first.ok && second.ok && first.gas-second.gas==19900L)
