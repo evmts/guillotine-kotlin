@@ -6,6 +6,7 @@ fun main() {
     MathChecks.run()
     VmChecks.run()
     CopyChecks.run()
+    TransactionChecks.run()
     stateChecks()
     precompileVectorChecks()
     CryptoChecks.run()
