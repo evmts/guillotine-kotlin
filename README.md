@@ -73,3 +73,15 @@ CF_ADD=build/baseline NEED_BENCH=1 ./scripts/cf_run.sh \
 ```
 
 [BENCHMARKS.md](BENCHMARKS.md) has the full before/after table, the fusion comparison, allocation counts, the DEX audit and the verification job ids. [PERF_REVIEW.md](PERF_REVIEW.md) records the audit that found each bottleneck and the evidence behind each fix.
+
+## Checking documented behavior
+
+The [copy checks](src/test/kotlin/evm/CopyChecks.kt) compare memory and output against independent byte snapshots at the exact gas limit. The [test runner](scripts/test.sh) fetches pinned reference vectors before compiling the suite. A network error during that download prevents the VM checks from running even if the API 26 compilation check passed.
+
+Run the selected checks in a Cloudflare Container from the repository root.
+
+```sh
+./scripts/cf_run.sh 'scripts/check_api26.sh && scripts/test.sh --all'
+```
+
+Update this page in the same change as a [linked test](.smithers/doc-tests.json). The [Smithers check](https://github.com/smithersai/action/blob/201f5da6e2334d60b13ad220f33c391a5403cbab/docs/impact.md) on GitHub checks that dependency. Compilation and test execution stay in Cloudflare.

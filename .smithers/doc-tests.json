@@ -1,0 +1,12 @@
+{
+  "README.md": [
+    "src/test/kotlin/evm/BoundaryChecks.kt",
+    "src/test/kotlin/evm/Checks.kt",
+    "src/test/kotlin/evm/CopyChecks.kt",
+    "src/test/kotlin/evm/CryptoChecks.kt",
+    "src/test/kotlin/evm/MathChecks.kt",
+    "src/test/kotlin/evm/StateChecks.kt",
+    "src/test/kotlin/evm/TransactionChecks.kt",
+    "src/test/kotlin/evm/VmChecks.kt"
+  ]
+}
