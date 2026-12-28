@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,8 @@ parser.add_argument("--android", action="store_true", help="execute Kotlin on th
 parser.add_argument("--warmup", type=int, default=2)
 parser.add_argument("--samples", type=int, default=3)
 opt = parser.parse_args()
+if opt.samples < 1 or opt.warmup < 0:
+    parser.error("samples must be positive and warmup nonnegative")
 root = Path("/tmp/workloads")
 manifest = json.loads((root / "manifest.json").read_text())["workloads"]
 if len(manifest) != 45 or any(len({w[k] for w in manifest}) != 45 for k in ("name", "file")):
@@ -35,12 +38,20 @@ for work in manifest:
                 text=True, capture_output=True)
             try:
                 r = json.loads(proc.stdout)
-                assert proc.returncode == 0 and r["status"]=="ok" and r["success"] is True
-                assert (r["engine"],r["mode"],r["workload"],r["hardfork"])==(engine,mode,work["name"],work["hardfork"])
-                assert math.isfinite(r["median_ns"]) and r["median_ns"]>0
+                if (proc.returncode or not isinstance(r, dict) or r["status"] != "ok"
+                        or r["success"] is not True or r["engine"] != engine or r["mode"] != mode
+                        or r["workload"] != work["name"] or r["hardfork"] != work["hardfork"]):
+                    raise ValueError("runner failed or reported a different case")
+                count = r["samples" if engine == "guillotine-kotlin" else "sample_count"]
+                if (type(count) is not int or count != opt.samples
+                        or type(r["median_ns"]) not in (int, float) or not 0 < r["median_ns"] < math.inf
+                        or type(r["gas_used"]) is not int or r["gas_used"] < 0
+                        or not isinstance(r["output_hex"], str)
+                        or not re.fullmatch(r"0x(?:[a-fA-F0-9]{2})*", r["output_hex"])):
+                    raise ValueError("invalid timing, gas or output bytes")
                 rows.append(r)
-            except (ValueError,KeyError,AssertionError):
-                print("ERROR", engine, work["name"], mode, (proc.stderr+proc.stdout)[-500:], flush=True)
+            except (ValueError, KeyError) as exc:
+                print("ERROR", engine, work["name"], mode, exc, (proc.stderr+proc.stdout)[-500:], flush=True)
         ok = len(rows)==2 and all(rows[0][k]==rows[1][k] for k in ("success","gas_used","output_hex"))
         passed += ok
         print("PASS" if ok else "FAIL", mode, work["name"], *[(r["gas_used"],r["median_ns"]) for r in rows], flush=True)
