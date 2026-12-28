@@ -16,6 +16,28 @@ with tempfile.TemporaryDirectory() as tmp:
     path = directory / "input.json"
     path.write_text(json.dumps(workload))
     cmd = ["./guillotine-kotlin-bench","--workload",str(path),"--warmup","1"]
+    for flags, expected in [
+        (["--trcae", "-"], ["--trcae"]),
+        (["--trace"], ["Missing value", "--trace"]),
+        (["--mode", "cool"], ["--mode", "cool", "cold or warm"]),
+        (["--engine", "other"], ["--engine", "other", "guillotine-kotlin"]),
+        (["--iterations", "2O"], ["--iterations", "2O"]),
+        (["--warmup", "-1"], ["--warmup", "-1"]),
+        (["--target-ms", "9223372036855"], ["--target-ms", "9223372036855"]),
+        (["--min-samples", "20", "--max-samples", "5"], ["--min-samples 20", "--max-samples 5"]),
+        (["--trace", "-", "--trace-profile", "-"], ["--trace and --trace-profile", "mutually exclusive"]),
+    ]:
+        result = subprocess.run(cmd + flags, text=True, capture_output=True)
+        assert result.returncode == 2 and not result.stdout, result
+        assert all(s in result.stderr.splitlines()[0] for s in expected), result.stderr
+        assert "guillotine-kotlin-bench --workload" in result.stderr
+        assert "Exception" not in result.stderr and "\tat " not in result.stderr
+
+    missing = directory / "missing.json"
+    result = subprocess.run([cmd[0], "--workload", missing], text=True, capture_output=True)
+    assert result.returncode == 2 and not result.stdout and str(missing) in result.stderr, result
+    assert "Exception" not in result.stderr and "\tat " not in result.stderr
+
     def run(*args):
         return subprocess.check_output(cmd + list(args),text=True)
     records = [json.loads(s) for s in run("--trace","-").splitlines()]

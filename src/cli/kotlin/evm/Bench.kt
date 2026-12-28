@@ -8,24 +8,47 @@ internal fun sample(w:World,tx:Tx):Outcome {
     return try { w.transact(tx) } finally { w.revert(cp) }
 }
 private fun equivalent(a:Outcome,b:Outcome)=a.ok==b.ok && a.gas==b.gas && a.out.contentEquals(b.out) && a.reason==b.reason
+
+private class UsageError(message:String):IllegalArgumentException(message)
+
 internal fun benchmark(args:Array<String>):Boolean {
-    require(args.size%2==0) { "expected --option value" }
-    val opts=args.asList().chunked(2).associate { it[0] to it[1] }
-    require(opts.keys.all { it in setOf("--workload","--engine","--mode","--warmup","--iterations","--min-samples","--max-samples","--target-ms","--trace","--trace-profile") })
-    val work=File(opts.getValue("--workload")).bufferedReader().use { Workload(Json(it).document().obj()) }
+    val flags=setOf("--workload","--engine","--mode","--warmup","--iterations",
+        "--min-samples","--max-samples","--target-ms","--trace","--trace-profile")
+    val opts=mutableMapOf<String,String>()
+    for(i in args.indices step 2) {
+        val flag=args[i]
+        if(flag !in flags) throw UsageError("Unknown option '$flag'")
+        val value=args.getOrNull(i+1)
+        if(value.isNullOrEmpty() || value.startsWith("--")) throw UsageError("Missing value for $flag")
+        opts[flag]=value
+    }
+    fun number(flag:String,lower:Long,upper:Long):Long? {
+        val value=opts[flag] ?: return null
+        return value.toLongOrNull()?.takeIf { it in lower..upper }
+            ?: throw UsageError("Invalid $flag '$value', expected an integer from $lower to $upper")
+    }
+    val path=opts["--workload"] ?: throw UsageError("Missing required --workload PATH")
     val engine=opts["--engine"] ?: "guillotine-kotlin"
-    val policy=when(engine) { "guillotine-kotlin","guillotine-kotlin-nofusion"->-1; "guillotine-kotlin-tier0"->0; "guillotine-kotlin-tier1"->1; else->error("unknown engine $engine") }
+    val policy=when(engine) {
+        "guillotine-kotlin","guillotine-kotlin-nofusion" -> -1
+        "guillotine-kotlin-tier0" -> 0
+        "guillotine-kotlin-tier1" -> 1
+        else -> throw UsageError("Invalid --engine '$engine', expected guillotine-kotlin, "+
+            "guillotine-kotlin-nofusion, guillotine-kotlin-tier0 or guillotine-kotlin-tier1")
+    }
     val fusion=engine!="guillotine-kotlin-nofusion"
     val mode=opts["--mode"] ?: "warm"
-    require(mode=="warm" || mode=="cold")
-    val iterations=opts["--iterations"]?.toInt()
-    val min=iterations ?: opts["--min-samples"]?.toInt() ?: 15
-    val max=iterations ?: opts["--max-samples"]?.toInt() ?: 200
-    val budget=opts["--target-ms"]?.toLong() ?: 1500
-    val warmup=opts["--warmup"]?.toInt() ?: 20
-    require(min in 1..max && warmup>=0 && budget>=0)
+    if(mode!="warm" && mode!="cold") throw UsageError("Invalid --mode '$mode', expected cold or warm")
+    fun sampleCount(flag:String)=number(flag,1,Int.MAX_VALUE.toLong())?.toInt()
+    val iterations=sampleCount("--iterations")
+    val min=iterations ?: sampleCount("--min-samples") ?: 15
+    val max=iterations ?: sampleCount("--max-samples") ?: 200
+    if(min>max) throw UsageError("--min-samples $min exceeds --max-samples $max")
+    val budget=number("--target-ms",0,Long.MAX_VALUE/1000000L) ?: 1500L
+    val warmup=number("--warmup",0,Int.MAX_VALUE.toLong())?.toInt() ?: 20
     val trace=opts["--trace"]; val profile=opts["--trace-profile"]
-    require(trace==null || profile==null)
+    if(trace!=null && profile!=null) throw UsageError("--trace and --trace-profile are mutually exclusive")
+    val work=File(path).bufferedReader().use { Workload(Json(it).document().obj()) }
     if(trace!=null) {
         val out=if(trace=="-") System.out.bufferedWriter() else File(trace).bufferedWriter()
         try {
@@ -79,4 +102,17 @@ internal fun benchmark(args:Array<String>):Boolean {
         "sample_count" to n,"mgas_per_sec" to if(median==0.0) 0.0 else ref.gas*1000.0/median,"samples_ns" to samples)))
     return true
 }
-fun main(args:Array<String>) { if(!benchmark(args)) exitProcess(1) }
+fun main(args:Array<String>) {
+    try {
+        if(!benchmark(args)) exitProcess(1)
+    } catch(e:UsageError) {
+        System.err.println(e.message)
+        System.err.println("Usage\n  guillotine-kotlin-bench --workload PATH [--engine NAME] [--mode cold|warm]\n"+
+            "    [--warmup N] [--iterations N | [--min-samples N] [--max-samples N]]\n"+
+            "    [--target-ms N] [--trace PATH|- | --trace-profile PATH|-]")
+        exitProcess(2)
+    } catch(e:java.io.IOException) {
+        System.err.println(e.message)
+        exitProcess(2)
+    }
+}
