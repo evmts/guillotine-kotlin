@@ -21,6 +21,8 @@ with tempfile.TemporaryDirectory() as tmp:
         (["--trace"], ["Missing value", "--trace"]),
         (["--mode", "cool"], ["--mode", "cool", "cold or warm"]),
         (["--engine", "other"], ["--engine", "other", "guillotine-kotlin"]),
+        (["--iterations", "2", "--min-samples", "bad"], ["--iterations cannot be combined", "--min-samples"]),
+        (["--max-samples", "5", "--iterations", "2"], ["--iterations cannot be combined", "--max-samples"]),
         (["--iterations", "2O"], ["--iterations", "2O"]),
         (["--warmup", "-1"], ["--warmup", "-1"]),
         (["--target-ms", "9223372036855"], ["--target-ms", "9223372036855"]),
@@ -40,6 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def run(*args):
         return subprocess.check_output(cmd + list(args),text=True)
+    assert json.loads(run("--iterations", "2"))["sample_count"] == 2
     records = [json.loads(s) for s in run("--trace","-").splitlines()]
     steps, summary = records[:-1], records[-1]
     assert [s["step"] for s in steps] == list(range(len(steps)))

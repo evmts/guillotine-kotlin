@@ -41,6 +41,9 @@ internal fun benchmark(args:Array<String>):Boolean {
     if(mode!="warm" && mode!="cold") throw UsageError("Invalid --mode '$mode', expected cold or warm")
     fun sampleCount(flag:String)=number(flag,1,Int.MAX_VALUE.toLong())?.toInt()
     val iterations=sampleCount("--iterations")
+    if(iterations!=null && ("--min-samples" in opts || "--max-samples" in opts)) {
+        throw UsageError("--iterations cannot be combined with --min-samples or --max-samples")
+    }
     val min=iterations ?: sampleCount("--min-samples") ?: 15
     val max=iterations ?: sampleCount("--max-samples") ?: 200
     if(min>max) throw UsageError("--min-samples $min exceeds --max-samples $max")
