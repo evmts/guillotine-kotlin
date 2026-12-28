@@ -32,7 +32,17 @@ Run the release DEX audit and Kotlin unit checks inside Cloudflare.
 ./scripts/cf_run.sh './scripts/build_dex.sh && ./scripts/test.sh'
 ```
 
-If the shared toolchain is missing, the runner downloads Kotlin 2.5.0 and Android 35 from their official distributions and verifies the archives inside the container.
+If the shared toolchain is missing, the runner downloads Kotlin 2.5.0 and Android 35 from their official distributions and verifies the archives inside the container. With `NEED_EEST=1`, an HTTP 404 for the fixture cache also triggers a checksum-verified download of the official `tests@v21.0.3` state tests.
+
+The standard suite checks CALLDATACOPY, CODECOPY and MCOPY against independent byte snapshots at exact gas and one gas short. Each tier runs 410 input shapes per opcode. RETURNDATACOPY runs inside transactions with returning and reverting child contracts, including zero-length reads at and beyond the end.
+
+Run the separate arithmetic proofs and negative controls inside Cloudflare.
+
+```sh
+./scripts/cf_run.sh 'apt-get update -qq && apt-get install -y python3-z3 && /usr/bin/python3 scripts/check_copy.py'
+```
+
+Z3 checks the copy and memory expansion formulas on integer models of the admitted inputs. The checks do not prove Kotlin or DEX execution. Two intentionally false claims must have counterexamples. The script also compiles an unchanged baseline and three isolated Kotlin mutations. The copy tests must reject each mutation.
 
 The DEX audit reports method references, registers, direct allocation instructions and packed switches from build-tools 35.0.0. The direct DEX build uses the Android platform as its Java API classpath. The Android Gradle library configuration is in `build.gradle.kts`. The `evm.Evm` entry point accepts genesis accounts and decoded transactions, retains state across transactions and exposes the state root and logs hash. The lower-level `evm.Vm` runs individual frames. Both are thread-confined. Run independent instances on separate threads.
 

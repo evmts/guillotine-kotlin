@@ -5,6 +5,7 @@ import java.math.BigInteger
 fun main() {
     MathChecks.run()
     VmChecks.run()
+    CopyChecks.run()
     stateChecks()
     precompileVectorChecks()
     CryptoChecks.run()

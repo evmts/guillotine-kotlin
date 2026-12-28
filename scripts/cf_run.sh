@@ -50,7 +50,18 @@ PIDS=()
 ) &
 PIDS+=($!)
 if [[ "$NEED_EEST" == "1" ]]; then
-  curl -fsS "$EEST_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/eest &
+  (
+    code=$(curl -sS -w "%{http_code}" "$EEST_URL" -o /tmp/eest.tzst)
+    case "$code" in
+      200) tar --zstd --warning=no-unknown-keyword -xf /tmp/eest.tzst -C /tmp/eest ;;
+      404)
+        curl -fsSL https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz -o /tmp/fixtures.tar.gz
+        echo "46bd48fb71a23da084218fe856fe442ab0c8d00c85c1c1aead0d2a965804fd24  /tmp/fixtures.tar.gz" | sha256sum -c -
+        tar -xzf /tmp/fixtures.tar.gz -C /tmp/eest fixtures/state_tests
+        ;;
+      *) echo "EEST fixture download failed (HTTP $code)" >&2; exit 1 ;;
+    esac
+  ) &
   PIDS+=($!)
 fi
 if [[ "$NEED_BENCH" == "1" ]]; then
